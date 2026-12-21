@@ -1,0 +1,411 @@
+#include "TouchFeedback.h"
+#include "AppAudiobook.h"
+#if defined(BOARD_METALIO_EINK4_PLUS)
+#include "AppHeader.h"
+#include "AppMgr.h"
+#include "AudiobookPlayer.h"
+#include "DisplayMgr.h"
+#include "FontMgr.h"
+#include "MetalioAudio.h"
+#include "MetalioControls.h"
+#include "SoundMgr.h"
+#include "UiScale.h"
+#include "icon_audiobook.h"
+#include "../Book32_Core/Book32FS.h"
+#include <algorithm>
+
+const uint8_t* AppAudiobook::getIconImage() { return icon_audiobook_160x160; }
+
+namespace {
+constexpr int SKIP_SECONDS = 30;
+
+AudiobookPlayer& player() { return AudiobookPlayer::instance(); }
+
+bool isMp3(const String& name) {
+    return name.length() > 4 && name.substring(name.length() - 4).equalsIgnoreCase(".mp3");
+}
+
+String stripMp3(const String& name) {
+    return isMp3(name) ? name.substring(0, name.length() - 4) : name;
+}
+
+String joinPath(const String& folder, const String& name) {
+    return folder.endsWith("/") ? folder + name : folder + "/" + name;
+}
+
+String parentOf(const String& path) {
+    const int slash = path.lastIndexOf('/');
+    return slash <= 0 ? String("/") : path.substring(0, slash);
+}
+
+String lastPart(const String& path) {
+    if (path == "/") return "SD card";
+    return path.substring(path.lastIndexOf('/') + 1);
+}
+
+bool hiddenName(const String& name) {
+    return name.startsWith(".") || name.equalsIgnoreCase("System Volume Information");
+}
+
+String fitText(const String& text, int width, int size) {
+    FontMgr& fonts = FontMgr::getInstance();
+    if (fonts.getTextWidth(text.c_str(), size) <= width) return text;
+    String t = text;
+    while (t.length() > 1 && fonts.getTextWidth((t + "...").c_str(), size) > width) t.remove(t.length() - 1);
+    return t + "...";
+}
+
+String clock(uint32_t ms) {
+    const uint32_t s = ms / 1000;
+    char buf[20];
+    if (s >= 3600) snprintf(buf, sizeof buf, "%u:%02u:%02u", unsigned(s / 3600), unsigned(s / 60 % 60), unsigned(s % 60));
+    else snprintf(buf, sizeof buf, "%u:%02u", unsigned(s / 60), unsigned(s % 60));
+    return buf;
+}
+
+String outputLabel() {
+    if (MetalioAudio::earbudsConnected()) return "Earbuds: " + MetalioAudio::earbudsName();
+    return "Speaker (pair earbuds in Settings)";
+}
+
+int listTop() { return AppHeader::height() + Ui::s(52); }
+int rowHeight() { return Ui::s(52); }
+int panelHeight() { return Ui::s(252); }
+int optionsTop() { return Ui::s(96); }
+int optionsHeight() { return Ui::s(52); }
+int buttonsTop() { return Ui::s(160); }
+enum Button { BTN_UP, BTN_BACK30, BTN_PLAY, BTN_FWD30, BTN_DOWN, BTN_COUNT };
+}  // namespace
+
+// --- Lifecycle ----------------------------------------------------------------
+
+void AppAudiobook::start() {
+    File dir = EbookFS.open("/audiobooks");
+    _root = (dir && dir.isDirectory()) ? "/audiobooks" : "/";
+    dir.close();
+    _firstDraw = true;
+    _lastOutput = outputLabel();
+    // Back to the book that plays, else the first screen.
+    if (player().hasBook() && EbookFS.exists(player().folder())) showPlayingBook();
+    else openFolder(_root);
+    InputMgr::getInstance().setCallback(std::bind(&AppAudiobook::handleInput, this, std::placeholders::_1));
+    InputMgr::getInstance().setTouchCallback(
+        std::bind(&AppAudiobook::handleTouch, this, std::placeholders::_1, std::placeholders::_2));
+}
+
+// Leaving the screen leaves the book playing.
+void AppAudiobook::stop() {
+    InputMgr::getInstance().clearCallback();
+    InputMgr::getInstance().clearTouchCallback();
+}
+
+// --- Browsing -----------------------------------------------------------------
+
+void AppAudiobook::openFolder(const String& path, const String& selectName) {
+    _folder = path;
+    _entries.clear();
+    _selected = 0;
+    _top = 0;
+
+    // "Continue" on the first screen: the last book, if its place is saved.
+    _resumeFolder = "";
+    _resumeFile = "";
+    if (_folder == _root) {
+        const String last = AudiobookPlayer::lastBook();
+        uint32_t bytes, ms;
+        String file;
+        if (last.length() && AudiobookPlayer::loadPosition(last, file, bytes, ms) && EbookFS.exists(joinPath(last, file))) {
+            _resumeFolder = last;
+            _resumeFile = file;
+            _entries.push_back({String(""), false, true});
+        }
+    }
+
+    std::vector<String> folders, files;
+    File dir = EbookFS.open(path);
+    if (dir && dir.isDirectory()) {
+        for (File f = dir.openNextFile(); f && folders.size() + files.size() < 1000; f = dir.openNextFile()) {
+            String name = f.name();
+            name = name.substring(name.lastIndexOf('/') + 1);
+            if (hiddenName(name)) continue;
+            if (f.isDirectory()) folders.push_back(name);
+            else if (isMp3(name)) files.push_back(name);
+        }
+    }
+    std::sort(folders.begin(), folders.end(), AudiobookPlayer::naturalLess);
+    std::sort(files.begin(), files.end(), AudiobookPlayer::naturalLess);
+    for (const String& n : folders) _entries.push_back({n, true, false});
+    for (const String& n : files) _entries.push_back({n, false, false});
+
+    // The cursor: the asked-for name, else the saved part of this book.
+    String want = selectName;
+    if (!want.length()) {
+        uint32_t bytes, ms;
+        String file;
+        if (AudiobookPlayer::loadPosition(_folder, file, bytes, ms)) want = file;
+    }
+    if (want.length())
+        for (size_t i = 0; i < _entries.size(); ++i)
+            if (!_entries[i].resume && _entries[i].name == want) { _selected = int(i); break; }
+    ensureVisible();
+    _panelOnly = false;
+    _needsRedraw = true;
+}
+
+void AppAudiobook::showPlayingBook() {
+    openFolder(player().folder(), player().partName());
+}
+
+void AppAudiobook::goUp() {
+    if (_folder == _root || _folder == "/") { AppMgr::getInstance().switchTo(0); return; }
+    openFolder(parentOf(_folder), lastPart(_folder));
+}
+
+int AppAudiobook::visibleRows() const {
+    const int h = DisplayMgr::getInstance().getDisplay().height();
+    return std::max(1, (h - panelHeight() - listTop()) / rowHeight());
+}
+
+void AppAudiobook::ensureVisible() {
+    const int rows = visibleRows();
+    if (_selected < _top) _top = _selected;
+    if (_selected >= _top + rows) _top = _selected - rows + 1;
+    if (_top < 0) _top = 0;
+}
+
+void AppAudiobook::activate(int row) {
+    if (row < 0 || row >= int(_entries.size())) return;
+    const Entry e = _entries[row];
+    if (e.resume) {
+        const String folder = _resumeFolder, file = _resumeFile;
+        openFolder(folder, file);
+        player().playPart(folder, file);
+        return;
+    }
+    if (e.folder) { openFolder(joinPath(_folder, e.name)); return; }
+    player().playPart(_folder, e.name);
+}
+
+// --- Updates ------------------------------------------------------------------
+
+void AppAudiobook::update() {
+    const uint32_t now = millis();
+    const int volume = MetalioControls::instance().settings().volume;
+    if (volume != _lastVolume && !_needsRedraw) { _needsRedraw = true; _panelOnly = true; }
+
+    // The player moved on (next part, pause, the end): follow it in the list.
+    if (player().revision() != _drawnRevision && !_needsRedraw) {
+        if (player().playing() && _folder == player().folder())
+            for (size_t i = 0; i < _entries.size(); ++i)
+                if (!_entries[i].folder && !_entries[i].resume && _entries[i].name == player().partName()) {
+                    _selected = int(i);
+                    ensureVisible();
+                    break;
+                }
+        _needsRedraw = true;
+        _panelOnly = false;
+    }
+    if (now - _lastPanelDraw > 1000) {
+        const String out = outputLabel();
+        if (out != _lastOutput) { _lastOutput = out; _needsRedraw = true; _panelOnly = false; }
+        else if (((player().playing() && !player().paused()) || player().sleepMinutes()) && !_needsRedraw) {
+            _needsRedraw = true;
+            _panelOnly = true;  // the clock
+        }
+        _lastPanelDraw = now;
+    }
+}
+
+void AppAudiobook::forceRedraw() {
+    _firstDraw = true;
+    _panelOnly = false;
+    _needsRedraw = true;
+}
+
+void AppAudiobook::draw() {
+    if (!_needsRedraw) return;
+    _needsRedraw = false;
+    drawScreen(_panelOnly);
+    _panelOnly = false;
+}
+
+// --- Input --------------------------------------------------------------------
+
+void AppAudiobook::handleInput(InputAction action) {
+    if (action == INPUT_NONE) return;
+    if (action == INPUT_HOME) { AppMgr::getInstance().switchTo(0); return; }
+    if (action == INPUT_BACK) { goUp(); return; }
+    if (_entries.empty()) return;
+    const int count = int(_entries.size());
+    if (action == INPUT_NEXT) _selected = (_selected + 1) % count;
+    else if (action == INPUT_PREV) _selected = (_selected + count - 1) % count;
+    else if (action == INPUT_SELECT) { activate(_selected); return; }
+    else return;
+    ensureVisible();
+    _needsRedraw = true;
+}
+
+void AppAudiobook::handleTouch(uint16_t x, uint16_t y) {
+    Book32Display& display = DisplayMgr::getInstance().getDisplay();
+    const int w = display.width(), h = display.height();
+    if (AppHeader::hit(x, y)) {
+        SoundMgr::getInstance().beep();
+        goUp();
+        return;
+    }
+    const int panelTop = h - panelHeight();
+    const int rows = visibleRows();
+    if (y >= panelTop + optionsTop() - Ui::s(4) && y < panelTop + optionsTop() + optionsHeight() + Ui::s(4)) {
+        if (x < w / 2) {
+            if (player().hasBook() && player().folder() != _folder) {
+                SoundMgr::getInstance().beep();
+                showPlayingBook();
+            }
+        } else {
+            SoundMgr::getInstance().beep();
+            player().cycleSleepTimer();
+        }
+        return;
+    }
+    if (y >= panelTop + buttonsTop()) {
+        SoundMgr::getInstance().beep();
+        const int b = std::min(int(BTN_COUNT) - 1, int(x) * BTN_COUNT / w);
+        const int count = int(_entries.size());
+        switch (b) {
+            case BTN_UP: _top = std::max(0, _top - rows); _needsRedraw = true; break;
+            case BTN_DOWN: if (_top + rows < count) _top += rows; _needsRedraw = true; break;
+            case BTN_PLAY:
+                if (player().playing()) player().togglePause();
+                else activate(_selected);
+                break;
+            case BTN_BACK30: player().skip(-SKIP_SECONDS); break;
+            case BTN_FWD30: player().skip(SKIP_SECONDS); break;
+        }
+        return;
+    }
+    if (y >= listTop() && y < panelTop) {
+        const int r = (int(y) - listTop()) / rowHeight();
+        const int index = _top + r;
+        if (r < rows && index < int(_entries.size())) {
+            SoundMgr::getInstance().beep();
+            _selected = index;
+            activate(index);
+        }
+    }
+}
+
+// --- Drawing ------------------------------------------------------------------
+
+void AppAudiobook::drawScreen(bool panelOnly) {
+    Book32Display& display = DisplayMgr::getInstance().getDisplay();
+    FontMgr& fonts = FontMgr::getInstance();
+    const int w = display.width(), h = display.height();
+    const int panelTop = h - panelHeight();
+    const int pad = Ui::s(16);
+    const int body = Ui::s(FONT_SIZE_BODY), small = Ui::s(FONT_SIZE_SMALL), menu = Ui::s(FONT_SIZE_MENU);
+
+    AudiobookPlayer& p = player();
+    _drawnRevision = p.revision();
+    const bool playing = p.playing();
+    const String playingName = p.partName();
+
+    if (_firstDraw) { display.setFullWindow(); _firstDraw = false; }
+    else if (panelOnly) display.setPartialWindow(0, panelTop, w, panelHeight());
+    else display.setPartialWindow(0, 0, w, h);
+
+    display.firstPage();
+    do {
+        if (panelOnly) display.fillRect(0, panelTop, w, panelHeight(), GxEPD_WHITE);
+        else display.fillScreen(GxEPD_WHITE);
+        if (!panelOnly) {
+            const String title = _folder == _root ? String("Audiobooks") : lastPart(_folder);
+            AppHeader::draw(display, title.c_str(), _folder == _root ? AppHeader::HOME : AppHeader::BACK);
+            fonts.drawText(display, fitText(_lastOutput, w * 2 / 3 - pad, small).c_str(), pad,
+                           AppHeader::height() + Ui::s(32), small, GxEPD_BLACK);
+            const int rows = visibleRows();
+            if (_entries.empty()) {
+                fonts.drawText(display, "No folders or MP3 files here.", pad, listTop() + Ui::s(36), body, GxEPD_BLACK);
+                fonts.drawText(display, "Put each book or play in its own folder", pad, listTop() + Ui::s(72), small, GxEPD_BLACK);
+                fonts.drawText(display, "inside /audiobooks on the SD card.", pad, listTop() + Ui::s(100), small, GxEPD_BLACK);
+            }
+            for (int r = 0; r < rows && _top + r < int(_entries.size()); ++r) {
+                const int i = _top + r;
+                const Entry& e = _entries[i];
+                const int y = listTop() + r * rowHeight();
+                const bool isPlaying = playing && !e.folder && !e.resume && _folder == p.folder() && e.name == playingName;
+                TouchFeedback::add(0, y, w, rowHeight() - Ui::s(4));
+                if (isPlaying) display.fillRect(0, y, w, rowHeight() - Ui::s(4), GxEPD_BLACK);
+                else if (i == _selected) display.drawRect(Ui::s(4), y, w - Ui::s(8), rowHeight() - Ui::s(4), GxEPD_BLACK);
+                String label;
+                if (e.resume) label = "Continue: " + lastPart(_resumeFolder) + " - " + stripMp3(_resumeFile);
+                else if (e.folder) label = e.name + "  >";
+                else label = (isPlaying ? (p.paused() ? "|| " : "> ") : "") + stripMp3(e.name);
+                fonts.drawText(display, fitText(label, w - 2 * pad, menu).c_str(), pad, y + Ui::s(34), menu,
+                               isPlaying ? GxEPD_WHITE : GxEPD_BLACK);
+                if (e.resume) display.drawFastHLine(pad, y + rowHeight() - Ui::s(2), w - 2 * pad, GxEPD_BLACK);
+            }
+            if (!_entries.empty()) {
+                char pos[32];
+                snprintf(pos, sizeof pos, "%d-%d of %d", _top + 1, std::min(_top + rows, int(_entries.size())),
+                         int(_entries.size()));
+                fonts.drawTextRight(display, pos, w - pad, AppHeader::height() + Ui::s(32), small, GxEPD_BLACK);
+            }
+        }
+
+        // Now-playing panel.
+        display.fillRect(0, panelTop, w, Ui::s(3), GxEPD_BLACK);
+        const String title = playing ? lastPart(p.folder()) + " - " + stripMp3(playingName) : String("Nothing playing");
+        fonts.drawText(display, fitText(title, w - 2 * pad, body).c_str(), pad, panelTop + Ui::s(38), body, GxEPD_BLACK);
+        String info;
+        if (playing) {
+            info = clock(p.elapsedMs());
+            if (p.durationMs()) info += " / " + clock(p.durationMs());
+            info += "   part " + String(p.partIndex() + 1) + " of " + String(p.partCount());
+            if (p.paused()) info += p.message().length() ? "  " + p.message() : String("  paused");
+        } else {
+            info = p.message().length() ? p.message() : String("Choose a book, then a part");
+        }
+        if (p.sleepMinutes()) info += "   sleep " + String((p.sleepLeftMs() + 59999) / 60000) + "m";
+        fonts.drawText(display, fitText(info, w * 2 / 3, small).c_str(), pad, panelTop + Ui::s(74), small, GxEPD_BLACK);
+        _lastVolume = MetalioControls::instance().settings().volume;
+        const String volume = _lastVolume ? "Volume " + String(_lastVolume) + "%" : String("Volume off");
+        fonts.drawTextRight(display, volume.c_str(), w - pad, panelTop + Ui::s(74), body, GxEPD_BLACK);
+
+        // Options: back to the book that plays (when browsing elsewhere), and the sleep timer.
+        const bool showBook = p.hasBook() && p.folder() != _folder;
+        const String sleepLabel = p.sleepMinutes() ? "Sleep: " + String(p.sleepMinutes()) + " min" : String("Sleep: Off");
+        for (int o = 0; o < 2; ++o) {
+            if (o == 0 && !showBook) continue;
+            const String label = o == 0 ? String("Now playing") : sleepLabel;
+            const bool on = o == 1 && p.sleepMinutes();
+            const int x0 = o * w / 2 + Ui::s(6), ow = w / 2 - Ui::s(12);
+            const int oy = panelTop + optionsTop(), oh = optionsHeight();
+            if (on) display.fillRoundRect(x0, oy, ow, oh, Ui::s(10), GxEPD_BLACK);
+            else display.drawRoundRect(x0, oy, ow, oh, Ui::s(10), GxEPD_BLACK);
+            TouchFeedback::add(x0, oy, ow, oh, Ui::s(10));
+            const int tw = fonts.getTextWidth(label.c_str(), body);
+            fonts.drawText(display, label.c_str(), x0 + (ow - tw) / 2, oy + oh / 2 + fonts.getTextHeight(body) / 3,
+                           body, on ? GxEPD_WHITE : GxEPD_BLACK);
+        }
+
+        const char* labels[BTN_COUNT] = {"Up", "-30s", (playing && !p.paused()) ? "Pause" : "Play", "+30s", "Down"};
+        const int by = panelTop + buttonsTop(), bh = panelHeight() - buttonsTop() - Ui::s(12);
+        int labelSize = small;
+        for (int size : {menu, body}) {
+            bool fits = true;
+            for (const char* label : labels) fits = fits && fonts.getTextWidth(label, size) <= w / BTN_COUNT - Ui::s(20);
+            if (fits) { labelSize = size; break; }
+        }
+        for (int b = 0; b < BTN_COUNT; ++b) {
+            const int x0 = b * w / BTN_COUNT, x1 = (b + 1) * w / BTN_COUNT;
+            display.drawRoundRect(x0 + Ui::s(6), by, x1 - x0 - Ui::s(12), bh, Ui::s(10), GxEPD_BLACK);
+            TouchFeedback::add(x0 + Ui::s(6), by, x1 - x0 - Ui::s(12), bh, Ui::s(10));
+            display.drawRoundRect(x0 + Ui::s(7), by + 1, x1 - x0 - Ui::s(14), bh - 2, Ui::s(9), GxEPD_BLACK);
+            const int tw = fonts.getTextWidth(labels[b], labelSize);
+            fonts.drawText(display, labels[b], (x0 + x1 - tw) / 2, by + bh / 2 + fonts.getTextHeight(labelSize) / 3,
+                           labelSize, GxEPD_BLACK);
+        }
+    } while (display.nextPage());
+    _lastPanelDraw = millis();
+}
+#endif

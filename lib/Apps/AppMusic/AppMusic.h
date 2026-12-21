@@ -22,6 +22,7 @@ public:
     void draw() override;
     void forceRedraw() override;
     bool allowsIdleCpu() override { return !_playing.load(); }
+    bool usesAudioStream() override { return true; }
     // Diagnostics: what the decode task is doing (for a stuck main loop).
     static const char* decodeStage();
 

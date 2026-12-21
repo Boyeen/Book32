@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include "Config.h"
 
 // Which optional apps this InkDeck runs. The eReader (and Settings on touch
 // boards) are always there; with no optional app the library is the home
@@ -23,8 +24,9 @@ public:
     uint8_t mask() const { return _mask; }
     // Apps this board has at all.
     static uint8_t available();
-    // The main menu is shown only when an optional app is enabled.
-    bool launcher() const { return _mask & available(); }
+    // The main menu is shown only when an optional app is enabled, or on
+    // boards with audio, which always have the Audiobooks app.
+    bool launcher() const { return (_mask & available()) || BOOK32_HAS_MUSIC; }
     // Saved for the next restart; apps are registered at boot.
     bool save(uint8_t mask);
 

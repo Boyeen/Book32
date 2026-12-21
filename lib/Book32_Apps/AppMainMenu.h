@@ -23,6 +23,8 @@ private:
     bool _selectionOnlyRedraw = false;
     bool _batteryOnlyRedraw = false;
     bool _footerOnlyRedraw = false;
+    bool _stripOnlyRedraw = false;       // the Now playing strip (audiobooks)
+    uint32_t _shownPlayerRevision = 0;
     static const int MENU_FULL_REFRESH_INTERVAL = 20;
     int _partialRefreshes = 0;
     int _previousSelectedIndex = 1;

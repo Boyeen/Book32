@@ -13,6 +13,9 @@
 #include "HomeServices.h"
 #include "HomeFooter.h"
 #include "../Book32_Core/UiScale.h"
+#if BOOK32_HAS_MUSIC
+#include "../Apps/AppAudiobook/AudiobookPlayer.h"
+#endif
 
 // No title: the tiles start near the top; the footer names InkDeck.
 #if defined(BOARD_SEEED_STICKY)
@@ -25,22 +28,26 @@ static constexpr int MENU_START_Y = Ui::y(40), MENU_ROW_HEIGHT = Ui::y(240);
 // The icons are 160 px bitmaps, drawn larger on big screens (UiScale.h).
 static constexpr int ICON_BITMAP = 160;
 static constexpr int ICON_SIZE = Ui::s(ICON_BITMAP);
+// The icon size and rows in use: ICON_SIZE and MENU_ROW_HEIGHT unless more
+// tiles (or the Now playing strip) need the room; see layoutMenu().
+static int s_iconSize = ICON_SIZE;
+static int s_rows = 3;
 static constexpr int MENU_FONT = Ui::s(FONT_SIZE_MENU);
 
 // A square 1-bit bitmap at `dst` px, nearest neighbour, in horizontal runs.
 static void drawIcon(Book32Display& display, int x, int y, const uint8_t* bitmap) {
-    if (ICON_SIZE == ICON_BITMAP) {
+    if (s_iconSize == ICON_BITMAP) {
         display.drawBitmap(x, y, bitmap, ICON_BITMAP, ICON_BITMAP, GxEPD_BLACK);
         return;
     }
     constexpr int stride = (ICON_BITMAP + 7) / 8;
-    for (int dy = 0; dy < ICON_SIZE; ++dy) {
-        const uint8_t* row = bitmap + (dy * ICON_BITMAP / ICON_SIZE) * stride;
+    for (int dy = 0; dy < s_iconSize; ++dy) {
+        const uint8_t* row = bitmap + (dy * ICON_BITMAP / s_iconSize) * stride;
         int run = -1;
-        for (int dx = 0; dx <= ICON_SIZE; ++dx) {
+        for (int dx = 0; dx <= s_iconSize; ++dx) {
             bool on = false;
-            if (dx < ICON_SIZE) {
-                const int sx = dx * ICON_BITMAP / ICON_SIZE;
+            if (dx < s_iconSize) {
+                const int sx = dx * ICON_BITMAP / s_iconSize;
                 on = pgm_read_byte(row + (sx >> 3)) & (0x80 >> (sx & 7));
             }
             if (on && run < 0) run = dx;
@@ -77,7 +84,81 @@ static UpdateCard s_card = UpdateCard::NONE;
 static int s_rowHeight = MENU_ROW_HEIGHT;
 
 static MenuDirtyRect menuBarRect(int screenW) {
-    return {Ui::s(30), MENU_START_Y + 3 * MENU_ROW_COMPACT - Ui::s(4), screenW - 2 * Ui::s(30), Ui::s(50)};
+    return {Ui::s(30), MENU_START_Y + s_rows * s_rowHeight - Ui::s(4), screenW - 2 * Ui::s(30), Ui::s(50)};
+}
+
+// Now playing (background audiobooks): a strip above the footer, shown while
+// a book plays or is paused. Tap it to open Audiobooks; its button pauses.
+static constexpr int STRIP_H = Ui::s(60);
+static bool s_strip = false;
+
+static bool stripWanted() {
+#if BOOK32_HAS_MUSIC
+    return AudiobookPlayer::instance().playing();
+#else
+    return false;
+#endif
+}
+
+static MenuDirtyRect stripRect(int screenW, int screenH) {
+    return {Ui::s(20), screenH - FOOTER_H - STRIP_H - Ui::s(10), screenW - 2 * Ui::s(20), STRIP_H};
+}
+
+static MenuDirtyRect stripButtonRect(int screenW, int screenH);
+
+static void drawStrip(Book32Display& display, int screenW, int screenH) {
+#if BOOK32_HAS_MUSIC
+    AudiobookPlayer& player = AudiobookPlayer::instance();
+    FontMgr& fonts = FontMgr::getInstance();
+    const MenuDirtyRect r = stripRect(screenW, screenH);
+    const MenuDirtyRect b = stripButtonRect(screenW, screenH);
+    const int radius = Ui::s(12);
+    display.fillRoundRect(r.x, r.y, r.w, r.h, radius, GxEPD_BLACK);
+    display.fillRoundRect(r.x + 3, r.y + 3, r.w - 6, r.h - 6, radius - 3, GxEPD_WHITE);
+    TouchFeedback::add(r.x, r.y, b.x - r.x, r.h, radius);
+    // The book and part, cut to fit before the button.
+    String part = player.partName();
+    if (part.length() > 4 && part.substring(part.length() - 4).equalsIgnoreCase(".mp3")) part.remove(part.length() - 4);
+    const String& folder = player.folder();
+    String text = String(player.paused() ? "Paused: " : "Playing: ") + folder.substring(folder.lastIndexOf('/') + 1) +
+                  " - " + part;
+    const int font = Ui::s(FONT_SIZE_BODY), room = b.x - r.x - Ui::s(28);
+    if (fonts.getTextWidth(text.c_str(), font) > room) {
+        while (text.length() > 1 && fonts.getTextWidth((text + "...").c_str(), font) > room) text.remove(text.length() - 1);
+        text += "...";
+    }
+    fonts.drawText(display, text.c_str(), r.x + Ui::s(16), r.y + r.h / 2 + fonts.getTextHeight(font) / 3, font,
+                   GxEPD_BLACK);
+    // Pause / Play: black, like a button.
+    display.fillRoundRect(b.x, b.y, b.w, b.h, radius - 4, GxEPD_BLACK);
+    TouchFeedback::add(b.x, b.y, b.w, b.h, radius - 4);
+    const char* label = player.paused() ? "Play" : "Pause";
+    const int tw = fonts.getTextWidth(label, font);
+    fonts.drawText(display, label, b.x + (b.w - tw) / 2, b.y + b.h / 2 + fonts.getTextHeight(font) / 3, font,
+                   GxEPD_WHITE);
+#else
+    (void)display; (void)screenW; (void)screenH;
+#endif
+}
+
+static MenuDirtyRect stripButtonRect(int screenW, int screenH) {
+    const MenuDirtyRect r = stripRect(screenW, screenH);
+    const int w = Ui::s(110);
+    return {r.x + r.w - w - Ui::s(6), r.y + Ui::s(6), w, r.h - Ui::s(12)};
+}
+
+// Rows of two tiles, as tall as fit between the top and whatever is under
+// them (update bar, Now playing strip, footer); icons shrink only when the
+// rows must.
+static void layoutMenu(int tiles, int screenH) {
+    s_rows = max(1, (tiles + 1) / 2);
+    int bottom = screenH - FOOTER_H - Ui::s(10);
+    if (s_strip) bottom -= STRIP_H + Ui::s(10);
+    if (s_card == UpdateCard::BAR) bottom -= Ui::s(60);
+    const int fit = (bottom - MENU_START_Y) / s_rows;
+    s_rowHeight = min(s_card == UpdateCard::BAR ? MENU_ROW_COMPACT : MENU_ROW_HEIGHT, fit);
+    // A tile is its icon, then the name under it (Ui::s(25) to the baseline).
+    s_iconSize = constrain(s_rowHeight - Ui::s(55), Ui::s(80), ICON_SIZE);
 }
 
 static MenuDirtyRect menuItemRect(int index, int screenW) {
@@ -88,9 +169,9 @@ static MenuDirtyRect menuItemRect(int index, int screenW) {
     int idx = index - 1;
     int col = idx % COLS;
     int row = idx / COLS;
-    int x = col * colWidth + (colWidth - ICON_SIZE) / 2;
+    int x = col * colWidth + (colWidth - s_iconSize) / 2;
     int y = START_Y + row * ROW_HEIGHT;
-    return {x - Ui::s(14), y - Ui::s(14), ICON_SIZE + Ui::s(28), ICON_SIZE + Ui::s(70)};
+    return {x - Ui::s(14), y - Ui::s(14), s_iconSize + Ui::s(28), s_iconSize + Ui::s(70)};
 }
 
 static MenuDirtyRect unionRect(MenuDirtyRect a, MenuDirtyRect b) {
@@ -113,6 +194,10 @@ void AppMainMenu::start() {
     _lastWifiFooterText = "";
     _lastBatteryPoll = millis();
     _lastBatteryStatus = BatteryMgr::getInstance().refreshNow();
+#if BOOK32_HAS_MUSIC
+    _shownPlayerRevision = AudiobookPlayer::instance().revision();
+#endif
+    _stripOnlyRedraw = false;
     InputMgr::getInstance().setCallback(std::bind(&AppMainMenu::handleInput, this, std::placeholders::_1));
     InputMgr::getInstance().setTouchCallback(std::bind(&AppMainMenu::handleTouch, this,
                                                        std::placeholders::_1, std::placeholders::_2));
@@ -128,6 +213,22 @@ void AppMainMenu::stop() {
 void AppMainMenu::handleTouch(uint16_t x, uint16_t y) {
     AppMgr& appMgr = AppMgr::getInstance();
     std::vector<App*>& apps = appMgr.getApps();
+#if BOOK32_HAS_MUSIC
+    if (s_strip) {
+        const int w = DisplayMgr::getInstance().getDisplay().width(), h = DisplayMgr::getInstance().getDisplay().height();
+        const MenuDirtyRect r = stripRect(w, h), b = stripButtonRect(w, h);
+        if (x >= b.x && x < b.x + b.w && y >= r.y && y < r.y + r.h) {
+            SoundMgr::getInstance().beep();
+            AudiobookPlayer::instance().togglePause();
+            return;
+        }
+        if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+            SoundMgr::getInstance().beep();
+            appMgr.switchTo("Audiobooks");
+            return;
+        }
+    }
+#endif
     // The update card as it is on the screen (s_card): a tile after the apps, or a bar.
     const int updateIndex = static_cast<int>(apps.size());
     const int maxSelectable = updateIndex - 1 + (s_card == UpdateCard::TILE ? 1 : 0);
@@ -195,6 +296,21 @@ void AppMainMenu::handleInput(InputAction action) {
 void AppMainMenu::update() {
     unsigned long now = millis();
 
+#if BOOK32_HAS_MUSIC
+    // The player changed (paused, next part, the end): the strip, or the whole
+    // menu when the strip comes or goes (the tiles make room for it).
+    const uint32_t revision = AudiobookPlayer::instance().revision();
+    if (revision != _shownPlayerRevision && !_needsRedraw) {
+        _shownPlayerRevision = revision;
+        const bool layout = stripWanted() != s_strip;
+        _selectionOnlyRedraw = false;
+        _batteryOnlyRedraw = false;
+        _footerOnlyRedraw = false;
+        _stripOnlyRedraw = !layout && !_firstDraw;
+        _needsRedraw = true;
+    }
+#endif
+
     if (HomeServices::getInstance().poll()) {
         // A new update notice adds a tile; Wi-Fi changes only touch the footer.
         const bool update = updateAvailable() != _shownUpdate;
@@ -244,7 +360,8 @@ void AppMainMenu::draw() {
     // Layout constants
     _shownUpdate = updateAvailable();
     s_card = updateCardFor(apps.size() - 1, _shownUpdate);
-    s_rowHeight = s_card == UpdateCard::BAR ? MENU_ROW_COMPACT : MENU_ROW_HEIGHT;
+    s_strip = stripWanted();
+    layoutMenu(int(apps.size()) - 1 + (s_card == UpdateCard::TILE ? 1 : 0), screenH);
     const int COLS = 2;
     const int ROW_HEIGHT = s_rowHeight;
     const int START_Y = MENU_START_Y;
@@ -273,6 +390,9 @@ void AppMainMenu::draw() {
         if (dirty.x + dirty.w > screenW) dirty.w = screenW - dirty.x;
         if (dirty.y + dirty.h > screenH) dirty.h = screenH - dirty.y;
         display.setPartialWindow(dirty.x, dirty.y, dirty.w, dirty.h);
+    } else if (_stripOnlyRedraw && s_strip) {
+        const MenuDirtyRect r = stripRect(screenW, screenH);
+        display.setPartialWindow(r.x, r.y, r.w, r.h);
     } else if (_batteryOnlyRedraw || _footerOnlyRedraw) {  // the battery is in the footer
         display.setPartialWindow(0, screenH - FOOTER_H, screenW, FOOTER_H);
     } else {
@@ -281,6 +401,7 @@ void AppMainMenu::draw() {
     _selectionOnlyRedraw = false;
     _batteryOnlyRedraw = false;
     _footerOnlyRedraw = false;
+    _stripOnlyRedraw = false;
 
     display.firstPage();
     do {
@@ -298,17 +419,17 @@ void AppMainMenu::draw() {
             int col = idx % COLS;
             int row = idx / COLS;
 
-            int x = col * colWidth + (colWidth - ICON_SIZE) / 2;
+            int x = col * colWidth + (colWidth - s_iconSize) / 2;
             int y = START_Y + row * ROW_HEIGHT;
 
 #if !BOOK32_HAS_TOUCH
             if ((int)i == selectedIndex) {
-                display.drawRect(x - 8, y - 8, ICON_SIZE + 16, ICON_SIZE + 16, GxEPD_BLACK);
-                display.drawRect(x - 7, y - 7, ICON_SIZE + 14, ICON_SIZE + 14, GxEPD_BLACK);
+                display.drawRect(x - 8, y - 8, s_iconSize + 16, s_iconSize + 16, GxEPD_BLACK);
+                display.drawRect(x - 7, y - 7, s_iconSize + 14, s_iconSize + 14, GxEPD_BLACK);
             }
 #endif
 
-            TouchFeedback::add(x, y, ICON_SIZE, ICON_SIZE, Ui::s(24));
+            TouchFeedback::add(x, y, s_iconSize, s_iconSize, Ui::s(24));
             const uint8_t* icon = app->getIconImage();
             if (icon) {
                 drawIcon(display, x, y, icon);
@@ -316,7 +437,7 @@ void AppMainMenu::draw() {
             } else if (strcmp(app->getName(), "Inkade") == 0) {
                 // A 4 px frame as a filled shape minus its inside: nested
                 // outlines with one radius leave gaps in the corners.
-                // Drawn for the 160 px icon; Ui::s scales it with ICON_SIZE.
+                // Drawn for the 160 px icon; Ui::s scales it with s_iconSize.
                 using Ui::s;
                 display.fillRoundRect(x+s(10),y+s(32),s(140),s(98),s(24),GxEPD_BLACK);
                 display.fillRoundRect(x+s(14),y+s(36),s(132),s(90),s(20),GxEPD_WHITE);
@@ -328,19 +449,19 @@ void AppMainMenu::draw() {
                 display.fillRoundRect(x+s(88),y+s(111),s(17),s(5),s(2),GxEPD_BLACK);
 #endif
             } else {
-                display.drawRect(x, y, ICON_SIZE, ICON_SIZE, GxEPD_BLACK);
+                display.drawRect(x, y, s_iconSize, s_iconSize, GxEPD_BLACK);
             }
 
 #if BOOK32_HAS_TOUCH
             String name = app->getName();
             int nameWidth = fontMgr.getTextWidth(name.c_str(), MENU_FONT);
-            int nameX = x + (ICON_SIZE - nameWidth) / 2;
-            fontMgr.drawText(display, name.c_str(), nameX, y + ICON_SIZE + Ui::s(25), MENU_FONT, GxEPD_BLACK);
+            int nameX = x + (s_iconSize - nameWidth) / 2;
+            fontMgr.drawText(display, name.c_str(), nameX, y + s_iconSize + Ui::s(25), MENU_FONT, GxEPD_BLACK);
 #else
             const char* name = app->getName();
             int nameWidth = fontMgr.getTextWidth(name, MENU_FONT);
-            int nameX = x + (ICON_SIZE - nameWidth) / 2;
-            fontMgr.drawText(display, name, nameX, y + ICON_SIZE + Ui::s(25), MENU_FONT, GxEPD_BLACK);
+            int nameX = x + (s_iconSize - nameWidth) / 2;
+            fontMgr.drawText(display, name, nameX, y + s_iconSize + Ui::s(25), MENU_FONT, GxEPD_BLACK);
 #endif
         }
 
@@ -351,24 +472,24 @@ void AppMainMenu::draw() {
             int col = idx % COLS;
             int row = idx / COLS;
 
-            int x = col * colWidth + (colWidth - ICON_SIZE) / 2;
+            int x = col * colWidth + (colWidth - s_iconSize) / 2;
             int y = START_Y + row * ROW_HEIGHT;
 
 #if !BOOK32_HAS_TOUCH
              if ((int)i == selectedIndex) {
                  // Selection Box
-                display.drawRect(x - 8, y - 8, ICON_SIZE + 16, ICON_SIZE + 16, GxEPD_BLACK);
-                display.drawRect(x - 7, y - 7, ICON_SIZE + 14, ICON_SIZE + 14, GxEPD_BLACK);
+                display.drawRect(x - 8, y - 8, s_iconSize + 16, s_iconSize + 16, GxEPD_BLACK);
+                display.drawRect(x - 7, y - 7, s_iconSize + 14, s_iconSize + 14, GxEPD_BLACK);
             }
 #endif
 
-            TouchFeedback::add(x, y, ICON_SIZE, ICON_SIZE, Ui::s(24));
+            TouchFeedback::add(x, y, s_iconSize, s_iconSize, Ui::s(24));
             drawIcon(display, x, y, icon_update_160x160);
 
             String updateText = "Update " + HomeServices::getInstance().updateVersion();
             int nameWidth = fontMgr.getTextWidth(updateText.c_str(), MENU_FONT);
-            int nameX = x + (ICON_SIZE - nameWidth) / 2;
-            fontMgr.drawText(display, updateText.c_str(), nameX, y + ICON_SIZE + Ui::s(25), MENU_FONT, GxEPD_BLACK);
+            int nameX = x + (s_iconSize - nameWidth) / 2;
+            fontMgr.drawText(display, updateText.c_str(), nameX, y + s_iconSize + Ui::s(25), MENU_FONT, GxEPD_BLACK);
         }
         // ...or a bar under them when every place holds an app.
         if (s_card == UpdateCard::BAR) {
@@ -388,6 +509,7 @@ void AppMainMenu::draw() {
         fontMgr.drawTextCentered(display, "Press: Next  |  Hold: Select", screenH - FOOTER_H + 22,
                                  FONT_SIZE_SMALL, GxEPD_BLACK);
 #endif
+        if (s_strip) drawStrip(display, screenW, screenH);
         HomeFooter::draw(display, true);
         _lastWifiFooterText = HomeServices::getInstance().footerText();
 

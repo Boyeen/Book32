@@ -18,6 +18,7 @@ class AppPaperboy : public App {
 public:
     const char* getName() override { return "Inkade"; }
     bool allowsIdleCpu() override;
+    bool usesAudioStream() override { return true; }
     void loadFrameRate();
     void saveFrameRate();
     void start() override;

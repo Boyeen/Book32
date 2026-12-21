@@ -34,6 +34,8 @@
 #include <mbedtls/platform.h>
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include "../Apps/AppMusic/AppMusic.h"
+#include "../Apps/AppAudiobook/AppAudiobook.h"
+#include "../Apps/AppAudiobook/AudiobookPlayer.h"
 #include <esp_timer.h>
 #endif
 #if BOOK32_HAS_TOUCH
@@ -304,6 +306,10 @@ void setup() {
 #endif
 #if BOOK32_HAS_MUSIC
     if (selection.enabled(AppSelection::MUSIC)) appMgr.registerApp(new AppMusic());
+    // Audiobooks are always there on boards with audio (not an installer
+    // choice), so the main menu is too: AppSelection::launcher().
+    appMgr.registerApp(new AppAudiobook());
+    BatteryMgr::getInstance().setBeforeSleep([] { AudiobookPlayer::instance().stopForSleep(); });
 #endif
     if (!selection.launcher()) appMgr.setHome(1);  // the eReader's library
 
@@ -383,6 +389,10 @@ void loop() {
     stage("app update");
     AppMgr::getInstance().draw();  // Trigger app rendering
     stage("app draw");
+#if BOOK32_HAS_MUSIC
+    AudiobookPlayer::instance().update();  // plays on whichever app is open
+    stage("audiobook");
+#endif
     WebMgr::getInstance().update();
     stage("web");
     BatteryMgr::getInstance().update();  // Check charging state and critical battery

@@ -41,6 +41,10 @@ public:
     // without input (a game playing). Idle apps drop to 80 MHz (touch boards).
     virtual bool allowsIdleCpu() { return true; }
 
+    // True for an app that plays sound through the audio stream itself
+    // (MetalioAudio::stream): background audiobooks pause while it is open.
+    virtual bool usesAudioStream() { return false; }
+
     // Metadata
     virtual const char* getName() = 0;
     // Returns font icon char (if using font) or empty

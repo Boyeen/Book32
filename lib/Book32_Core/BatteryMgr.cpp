@@ -539,6 +539,7 @@ void BatteryMgr::enterIdleSleep() {
     // are removed.
     App* currentApp = AppMgr::getInstance().getCurrentApp();
     if (currentApp) currentApp->stopForSleep();
+    if (_beforeSleep) _beforeSleep();
     InputMgr::getInstance().prepareForSleep();
     GamepadMgr::getInstance().shutdown();
     WebMgr::getInstance().stop();
