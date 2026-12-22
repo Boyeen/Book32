@@ -1,3 +1,4 @@
+#include <math.h>
 #include "TouchFeedback.h"
 #include "AppMainMenu.h"
 #include "DisplayMgr.h"
@@ -33,6 +34,30 @@ static constexpr int ICON_SIZE = Ui::s(ICON_BITMAP);
 static int s_iconSize = ICON_SIZE;
 static int s_rows = 3;
 static constexpr int MENU_FONT = Ui::s(FONT_SIZE_MENU);
+
+// The USB drive tile (Metalio): the USB symbol, drawn from shapes at the
+// icon's size (160 px design, scaled to s_iconSize).
+static void drawUsbIcon(Book32Display& display, int x, int y) {
+    auto k = [](int v) { return v * s_iconSize / ICON_BITMAP; };
+    // A thick straight line between two points, as two triangles.
+    auto bar = [&](int x0, int y0, int x1, int y1, int t) {
+        const float dx = float(x1 - x0), dy = float(y1 - y0);
+        const float len = sqrtf(dx * dx + dy * dy);
+        const int ox = int(-dy / len * k(t) / 2), oy = int(dx / len * k(t) / 2);
+        const int ax = x + k(x0), ay = y + k(y0), bx = x + k(x1), by = y + k(y1);
+        display.fillTriangle(ax + ox, ay + oy, ax - ox, ay - oy, bx + ox, by + oy, GxEPD_BLACK);
+        display.fillTriangle(bx + ox, by + oy, bx - ox, by - oy, ax - ox, ay - oy, GxEPD_BLACK);
+    };
+    display.fillTriangle(x + k(80), y + k(8), x + k(60), y + k(40), x + k(100), y + k(40), GxEPD_BLACK);  // arrow
+    display.fillRect(x + k(74), y + k(36), k(12), k(92), GxEPD_BLACK);                                   // stem
+    display.fillCircle(x + k(80), y + k(134), k(16), GxEPD_BLACK);                                       // base
+    bar(45, 66, 45, 88, 12);   // left arm, up to the round end
+    bar(45, 86, 80, 108, 12);
+    display.fillCircle(x + k(45), y + k(60), k(12), GxEPD_BLACK);
+    bar(115, 58, 115, 76, 12); // right arm, up to the square end
+    bar(115, 74, 80, 96, 12);
+    display.fillRect(x + k(103), y + k(40), k(24), k(22), GxEPD_BLACK);
+}
 
 // A square 1-bit bitmap at `dst` px, nearest neighbour, in horizontal runs.
 static void drawIcon(Book32Display& display, int x, int y, const uint8_t* bitmap) {
@@ -448,6 +473,8 @@ void AppMainMenu::draw() {
                 display.fillRoundRect(x+s(61),y+s(111),s(17),s(5),s(2),GxEPD_BLACK);
                 display.fillRoundRect(x+s(88),y+s(111),s(17),s(5),s(2),GxEPD_BLACK);
 #endif
+            } else if (strcmp(app->getName(), "USB drive") == 0) {
+                drawUsbIcon(display, x, y);
             } else {
                 display.drawRect(x, y, s_iconSize, s_iconSize, GxEPD_BLACK);
             }

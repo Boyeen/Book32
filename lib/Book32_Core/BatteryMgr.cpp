@@ -529,6 +529,11 @@ void BatteryMgr::enterIdleSleep() {
     if (RomStorage::uploading()) { resetIdleTimer(); return; }
 #endif
     if (_sleeping) return;
+    if (_sleepBlocked && !_lowBatterySleep) {
+        Serial.println("Sleep: not now (USB drive on)");
+        resetIdleTimer();
+        return;
+    }
     _sleeping = true;
     Serial.println("Entering idle sleep...");
     Serial.printf("Sleep message: %s\n", _sleepMessage.c_str());

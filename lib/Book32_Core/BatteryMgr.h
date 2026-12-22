@@ -43,6 +43,9 @@ public:
     // a restart turns idle sleep back on.
     void setIdleSleepSuspended(bool s) { _idleSuspended = s; }
     bool idleSleepSuspended() const { return _idleSuspended; }
+    // The USB drive is on: no sleep from keys or timers (it cuts the power,
+    // mid-copy). Low battery still shuts down. A restart clears it.
+    void setSleepBlocked(bool blocked) { _sleepBlocked = blocked; }
     // Draws the cover of the book being read as the sleep screen, with the
     // sleep message under it. Returns false to fall back to the message-only
     // screen (no book yet, no usable cover). Registered by the reader app.
@@ -114,6 +117,7 @@ private:
     std::atomic<int> _fullSpeedHolds{0};
     bool _sleeping;
     bool _idleSuspended = false;
+    bool _sleepBlocked = false;
 
     // Status indicator tracking
     bool _lastDisplayedCharging;       // Last charging state shown on display

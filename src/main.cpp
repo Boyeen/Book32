@@ -36,6 +36,10 @@
 #include "../Apps/AppMusic/AppMusic.h"
 #include "../Apps/AppAudiobook/AppAudiobook.h"
 #include "../Apps/AppAudiobook/AudiobookPlayer.h"
+#if defined(BOARD_METALIO_EINK4_PLUS)
+#include "../Apps/AppUsbDrive/AppUsbDrive.h"
+#include "MetalioUsbDrive.h"
+#endif
 #include <esp_timer.h>
 #endif
 #if BOOK32_HAS_TOUCH
@@ -311,6 +315,9 @@ void setup() {
     appMgr.registerApp(new AppAudiobook());
     BatteryMgr::getInstance().setBeforeSleep([] { AudiobookPlayer::instance().stopForSleep(); });
 #endif
+#if defined(BOARD_METALIO_EINK4_PLUS)
+    appMgr.registerApp(new AppUsbDrive());  // copy books from a computer over USB
+#endif
     if (!selection.launcher()) appMgr.setHome(1);  // the eReader's library
 
     displayMgr.showBootScreen(90, "Starting network");
@@ -340,6 +347,9 @@ void setup() {
         appMgr.switchTo(0);
     }
 
+#if defined(BOARD_METALIO_EINK4_PLUS)
+    MetalioUsbDrive::reportLastSession();
+#endif
     Serial.println("Setup Complete");
 }
 
