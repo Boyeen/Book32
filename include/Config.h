@@ -122,11 +122,12 @@
 #define BOOK32_HAS_TOUCH 1
 #define BOOK32_HAS_SD 1
 #define BOOK32_HAS_BUZZER 0
-// Gamepads use the Arduino core's BLE library (NimBLE backend): NimBLE-Arduino
-// 1.4 has no ESP32-S31 support. See GamepadBleCore.cpp.
-#ifndef BOOK32_HAS_GAMEPAD
-#define BOOK32_HAS_GAMEPAD 1
-#endif
+// No gamepads: the Metalio build has classic Bluetooth (Bluedroid, A2DP to
+// earbuds) instead of Bluetooth LE, and no games. GamepadMgr's stubs keep
+// its Wi-Fi helpers. (GamepadBleCore.cpp is the BLE version.)
+#define BOOK32_HAS_GAMEPAD 0
+// Nor the Todo and Klipper apps: their flash goes to Bluetooth audio.
+#define BOOK32_HAS_TODO_KLIPPER 0
 #define OTA_FIRMWARE_ASSET "inkdeck-metalio-firmware.bin"
 #define OTA_FILESYSTEM_ASSET "inkdeck-metalio-littlefs.bin"
 #elif defined(BOARD_SEEED_STICKY)
@@ -202,6 +203,11 @@
 // Metalio). Boards without a supported BLE stack set 0.
 #ifndef BOOK32_HAS_GAMEPAD
 #define BOOK32_HAS_GAMEPAD 1
+#endif
+
+// The Todo list and Klipper (3D printer) apps.
+#ifndef BOOK32_HAS_TODO_KLIPPER
+#define BOOK32_HAS_TODO_KLIPPER 1
 #endif
 
 // Inkade (Game Boy / NES) runs on the touch boards. Left out of the Metalio

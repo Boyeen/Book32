@@ -28,8 +28,10 @@
 #include "../Book32_Apps/AppMainMenu.h"
 #include "../Book32_Apps/HomeServices.h"
 #include "../Apps/AppReader/AppReader.h"
+#if BOOK32_HAS_TODO_KLIPPER
 #include "../Apps/AppKlipper/AppKlipper.h"
 #include "../Apps/AppTodo/AppTodo.h"
+#endif
 #include <esp_heap_caps.h>
 #include <mbedtls/platform.h>
 #if defined(BOARD_METALIO_EINK4_PLUS)
@@ -301,8 +303,10 @@ void setup() {
     // Without any, the library is home and the main menu never shows.
     AppSelection& selection = AppSelection::getInstance();
     selection.begin();
+#if BOOK32_HAS_TODO_KLIPPER
     if (selection.enabled(AppSelection::TODO)) appMgr.registerApp(new AppTodo());
     if (selection.enabled(AppSelection::KLIPPER)) appMgr.registerApp(new AppKlipper());
+#endif
 #if BOOK32_HAS_TOUCH
     appMgr.registerApp(new AppWifi());
 #endif
