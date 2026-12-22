@@ -33,6 +33,7 @@ public:
 
     // Apply the reader font family. Only the reader acts on this hook.
     virtual void applyFontFamily(bool useOpenSans) {}
+    virtual void applyJustify(bool justify) {}
 
     // Apply the reader's page-turn style (ReaderFontSize::PageTurn). Only the reader acts on it.
     virtual void applyPageTurn(uint8_t style) {}

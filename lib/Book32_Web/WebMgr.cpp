@@ -360,6 +360,17 @@ void WebMgr::update() {
         }
     }
 
+    if (_pendingReaderJustify >= 0) {
+        const bool justify = _pendingReaderJustify == 1;
+        _pendingReaderJustify = -1;
+        for (auto* app : AppMgr::getInstance().getApps()) {
+            if (strcmp(app->getName(), "eReader") == 0) {
+                app->applyJustify(justify);
+                break;
+            }
+        }
+    }
+
     // Build a chapter list the web page asked for (see /api/chapters).
     if (_chapterState.load() == CHAPTERS_PENDING) {
         String json;
@@ -947,6 +958,7 @@ void WebMgr::setupEndpoints() {
         // The page-turn styles this reader has (touch boards; Flip where BOOK32_HAS_PAGE_FLIP).
         doc["pageTurnStyles"] = BOOK32_HAS_TOUCH ? ReaderFontSize::TURN_COUNT : 0;
         doc["pageTurn"] = "standard";
+        doc["justify"] = false;
 
         // Try to load existing settings
         File file;
@@ -965,6 +977,7 @@ void WebMgr::setupEndpoints() {
                 doc["refreshFrequency"] = savedDoc["refreshFrequency"] | READER_FULL_REFRESH_INTERVAL_DEFAULT;
                 doc["fontSize"] = savedDoc["fontSize"] | READER_FONT_SIZE_DEFAULT;
                 doc["fontFamily"] = savedDoc["fontFamily"] | READER_FONT_FAMILY_DEFAULT;
+                doc["justify"] = savedDoc["justify"] | false;
                 doc["showChapter"] = savedDoc["showChapter"] | true;
                 doc["showPageNumber"] = savedDoc["showPageNumber"] | true;
                 doc["showReadingPercentage"] = savedDoc["showReadingPercentage"] | true;
@@ -1002,6 +1015,7 @@ void WebMgr::setupEndpoints() {
             doc["fontPx"] = ReaderFontSize::defaultPx();
             doc["pageTurn"] = "standard";
             doc["fontFamily"] = READER_FONT_FAMILY_DEFAULT;
+            doc["justify"] = false;
             doc["showChapter"] = true;
             doc["showPageNumber"] = true;
             doc["showReadingPercentage"] = true;
@@ -1015,6 +1029,7 @@ void WebMgr::setupEndpoints() {
                             ReaderFontSize::pageTurnFromKey(savedDoc["pageTurn"] | "standard"));
                         doc["refreshFrequency"] = savedDoc["refreshFrequency"] | READER_FULL_REFRESH_INTERVAL_DEFAULT;
                         doc["fontFamily"] = savedDoc["fontFamily"] | READER_FONT_FAMILY_DEFAULT;
+                        doc["justify"] = savedDoc["justify"] | false;
                         doc["showChapter"] = savedDoc["showChapter"] | true;
                         doc["showPageNumber"] = savedDoc["showPageNumber"] | true;
                         doc["showReadingPercentage"] = savedDoc["showReadingPercentage"] | true;
@@ -1044,6 +1059,11 @@ void WebMgr::setupEndpoints() {
                 bool useOpenSans = strcmp(requestedFamily, "openSans") == 0;
                 doc["fontFamily"] = useOpenSans ? "openSans" : "native";
                 WebMgr::getInstance()._pendingReaderFontFamily = useOpenSans ? 1 : 0;
+            }
+            if (json.containsKey("justify")) {
+                const bool justify = json["justify"].as<bool>();
+                doc["justify"] = justify;
+                WebMgr::getInstance()._pendingReaderJustify = justify ? 1 : 0;
             }
             if (json.containsKey("showChapter")) {
                 doc["showChapter"] = json["showChapter"].as<bool>();

@@ -60,6 +60,12 @@ void TextRenderer::setFontFamily(bool useOpenSans) {
     calculateDimensions();
 }
 
+void TextRenderer::setJustify(bool justify) {
+    if (_justify == justify) return;
+    _justify = justify;
+    clearCache();  // the cached page was drawn with the old spacing
+}
+
 bool TextRenderer::loadFont(const uint8_t* data, size_t size) {
     return true;
 }
@@ -181,6 +187,47 @@ const GFXfont* TextRenderer::getGFXFont(TextStyle style, int& lineHeight) {
     return font;
 }
 
+// Text runs from x = 35 to the same distance from the right edge.
+static const int TEXT_MARGIN = 35;
+
+void TextRenderer::flushLine(Book32Display& display, bool wrapped, bool draw) {
+    if (_pendingLine.empty()) return;
+    const int count = static_cast<int>(_pendingLine.size());
+    const int lineStart = _pendingLine.front().x;
+    const int lineEnd = _pendingLine.back().x + _pendingLine.back().width;
+
+    int shift = 0;
+    if (_pendingLine.front().centered) shift = (_width - (lineEnd - lineStart)) / 2 - lineStart;
+
+    // Spread what is left of the line over its gaps. Only lines that wrapped:
+    // a paragraph's last line and one before a forced break stay as they are.
+    int extra = 0;
+    if (wrapped && _justify && count > 1) {
+        bool justifiable = true;
+        for (const LineWord& word : _pendingLine) {
+            if (!word.justify || word.centered) { justifiable = false; break; }
+        }
+        if (justifiable) extra = max(0, (_width - TEXT_MARGIN) - lineEnd);
+    }
+
+    int lastStyle = -1;
+    for (int i = 0; i < count; i++) {
+        LineWord& word = _pendingLine[i];
+        const int x = word.x + shift + (extra > 0 ? (extra * i) / (count - 1) : 0);
+        if (draw) {
+            if (word.style != lastStyle) {
+                int unused;
+                display.setFont(getGFXFont(static_cast<TextStyle>(word.style), unused));
+                lastStyle = word.style;
+            }
+            display.setCursor(x, _pendingY);
+            display.print(word.text);
+        }
+        _lineCache.push_back({x, _pendingY, word.style, false, std::move(word.text)});
+    }
+    _pendingLine.clear();
+}
+
 RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const std::vector<ContentNode>& content, 
                                                  int startNode, int startOffset, int pageNum, int pageNumForDisplay, bool draw) {
     if (draw) {
@@ -201,6 +248,7 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
 
     _lineCache.clear();
     _renderedImages.clear();
+    _pendingLine.clear();
     _cachedPage = pageNum;
 
     int y = 40; 
@@ -210,7 +258,7 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
     int currentOffset = startOffset;
     
     int line_width = 0;
-    int x_margin = 35;
+    int x_margin = TEXT_MARGIN;
     int currentX = x_margin;
 
     while (currentNode < (int)content.size() && y < maxY) {
@@ -232,7 +280,20 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
                 _lastFontGeneration = ReaderFonts::generation();
             }
 
+            const TextStyle style = node.textNode.style;
+            const bool centered = style == STYLE_HEADER1 || style == STYLE_HEADER2;
+            const bool justifiable = style != STYLE_HEADER1 && style != STYLE_HEADER2 &&
+                                     style != STYLE_HEADER3 && style != STYLE_HEADER4 &&
+                                     node.textNode.align != ALIGN_CENTER &&
+                                     node.textNode.align != ALIGN_RIGHT;
+            auto addWord = [&](String text, int x, int width) {
+                if (_pendingLine.empty()) _pendingY = y;
+                _pendingLine.push_back({std::move(text), x, width, static_cast<int16_t>(style),
+                                        justifiable, centered});
+            };
+
             if (node.textNode.isBlockStart && currentOffset == 0) {
+                flushLine(display, false, draw);  // the paragraph before ends here
                 if (line_width > 0) { y += nodeLineHeight; line_width = 0; }
                 currentX = x_margin + node.textNode.indent;
                 
@@ -254,12 +315,10 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
 
             while (pos < textLen && y < maxY) {
                 int line_chars = 0;
-                String lineText;
-                lineText.reserve(128);
                 int segment_width = 0;
                 
                 if (node.textNode.isListItem && pos == currentOffset) {
-                    lineText = "- ";
+                    addWord("-", currentX + line_width, _gfxCharWidths['-']);
                     segment_width = _gfxCharWidths['-'] + _gfxCharWidths[' '];
                 }
 
@@ -282,14 +341,7 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
                     if (currentX + line_width + segment_width + spaceWidth + wordWidth > usableWidth && (line_width + segment_width) > 0) {
                         // Word doesn't fit on this line
                         if (y + nodeLineHeight > maxY) {
-                            if (lineText.length() > 0) {
-                                int drawX = currentX + line_width;
-                                if (node.textNode.style == STYLE_HEADER1 || node.textNode.style == STYLE_HEADER2) {
-                                    drawX = (_width - segment_width) / 2;
-                                }
-                                _lineCache.push_back({drawX, y, (int)node.textNode.style, false, lineText});
-                                if (draw) { display.setCursor(drawX, y); display.print(lineText); }
-                            }
+                            flushLine(display, true, draw);
 
                             int nextOffset = pos + line_chars;
                             result.pageFull = true;
@@ -301,45 +353,33 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
                             return result;
                         }
                         
-                        // Commit current segment before starting new line
-                        if (segment_width > 0) {
-                            _lineCache.push_back({currentX + line_width, y, (int)node.textNode.style, false, lineText});
-                            if (draw) { display.setCursor(currentX + line_width, y); display.print(lineText); }
-                        }
+                        // The line is full: draw it and start the next
+                        flushLine(display, true, draw);
                         
                         y += nodeLineHeight;
                         line_width = 0;
                         currentX = x_margin;
                         segment_width = 0;
-                        lineText = "";
                         
                         // Retest the word on the new line
                         spaceWidth = 0; 
                     }
 
                     if (segment_width > 0 || line_width > 0) {
-                        lineText += ' ';
                         segment_width += spaceWidth;
                     }
-                    lineText += toFontText(text, wordStart, wordEnd);
+                    addWord(toFontText(text, wordStart, wordEnd), currentX + line_width + segment_width, wordWidth);
                     segment_width += wordWidth;
                     line_chars = wordEnd - pos;
                 }
 
-                if (lineText.length() > 0) {
-                    int drawX = currentX + line_width;
-                    // Center headers (H1, H2)
-                    if (node.textNode.style == STYLE_HEADER1 || node.textNode.style == STYLE_HEADER2) {
-                        drawX = (_width - segment_width) / 2;
-                    }
-                    _lineCache.push_back({drawX, y, (int)node.textNode.style, false, lineText});
-                    if (draw) { display.setCursor(drawX, y); display.print(lineText); }
-                    line_width += segment_width;
-                }
+                // The line may go on in the next node (bold or italic text).
+                line_width += segment_width;
                 
                 pos += line_chars;
                 if (pos < textLen) {
                     // We filled the line but the node has more text
+                    flushLine(display, true, draw);
                     y += nodeLineHeight;
                     line_width = 0;
                     currentX = x_margin;
@@ -350,6 +390,7 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
             // CRITICAL: Check if we exited the text loop because page is full but text remains
             if (pos < textLen && y >= maxY) {
                 // Page full but this node has more text - return position in this node
+                flushLine(display, false, draw);
                 result.pageFull = true;
                 result.charsConsumedInLastNode = pos;
                 result.nextNodeIndex = currentNode;
@@ -374,6 +415,7 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
                 y += 10;
             }
         } else if (node.type == CONTENT_IMAGE) {
+            flushLine(display, false, draw);
             if (line_width > 0) {
                 y += _lineHeight;
                 line_width = 0;
@@ -417,6 +459,8 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
         result.nextNodeIndex = currentNode;
         result.nextCharOffset = currentOffset;
     }
+
+    flushLine(display, false, draw);  // the page's last line ends a paragraph
 
     // CRITICAL: Check if we stopped because the page is full but there's more content
     // This happens when y >= maxY but we haven't processed all nodes

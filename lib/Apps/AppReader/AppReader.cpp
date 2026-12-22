@@ -437,6 +437,7 @@ void AppReader::loadSettings() {
             _pageTurnStyle = ReaderFontSize::pageTurnFromKey(doc["pageTurn"] | "standard");
             const char* fontFamily = doc["fontFamily"] | READER_FONT_FAMILY_DEFAULT;
             _useOpenSans = strcmp(fontFamily, "openSans") == 0;
+            _justify = doc["justify"] | false;
             _showChapter = doc["showChapter"] | true;
             _showPageNumber = doc["showPageNumber"] | true;
             _showReadingPercentage = doc["showReadingPercentage"] | true;
@@ -462,6 +463,7 @@ void AppReader::saveSettings() {
     }
     doc["fontPx"] = _fontPx;
     doc["fontFamily"] = _useOpenSans ? "openSans" : "native";
+    doc["justify"] = _justify;
     doc["refreshFrequency"] = _refreshEveryNPages;
     doc["pageTurn"] = ReaderFontSize::pageTurnKey(_pageTurnStyle);
     File file = EbookFS.open("/reader_config.json", FILE_WRITE);
@@ -471,8 +473,9 @@ void AppReader::saveSettings() {
     }
     serializeJson(doc, file);
     file.close();
-    Serial.printf("AppReader: saved settings (font %d px %s, turn %s, refresh every %d)\n", _fontPx,
-                  _useOpenSans ? "Open Sans" : "FreeSans", ReaderFontSize::pageTurnKey(_pageTurnStyle),
+    Serial.printf("AppReader: saved settings (font %d px %s, %s, turn %s, refresh every %d)\n", _fontPx,
+                  _useOpenSans ? "Open Sans" : "FreeSans", _justify ? "justified" : "left",
+                  ReaderFontSize::pageTurnKey(_pageTurnStyle),
                   _refreshEveryNPages);
 }
 
@@ -542,6 +545,7 @@ void AppReader::start() {
     if (_textRenderer) {
         _textRenderer->setFontSize(_fontPx);
         _textRenderer->setFontFamily(_useOpenSans);
+        _textRenderer->setJustify(_justify);
     }
 
     _state = VIEW_LIBRARY;
@@ -1142,6 +1146,7 @@ bool AppReader::openBook(const String& path, bool restoreProgress) {
     _textRenderer->setImageSource(_epubLoader);
     _textRenderer->setFontSize(_fontPx);  // Honor the current reading size
     _textRenderer->setFontFamily(_useOpenSans);
+    _textRenderer->setJustify(_justify);
 
     Serial.printf("TextRenderer: Using %s fonts\n", _useOpenSans ? "Open Sans" : "native FreeSans");
 
@@ -1997,6 +2002,17 @@ void AppReader::applyFontFamily(bool useOpenSans) {
     _needsRedraw = true;
 }
 
+void AppReader::applyJustify(bool justify) {
+    // From the web page; same handling as a font change.
+    _justify = justify;
+    if (_textRenderer) _textRenderer->setJustify(justify);
+    if (_epubLoader) resetPageCacheForLayout();
+    _currentPageRenderValid = false;
+    _readingFirstDraw = true;
+    _pageTurnsSinceRefresh = 0;
+    _needsRedraw = true;
+}
+
 void AppReader::applyPageTurn(uint8_t style) {
     // From the web page; the next turn uses it (the menu shows it when opened).
     _pageTurnStyle = style < ReaderFontSize::TURN_COUNT ? style : ReaderFontSize::TURN_STANDARD;
@@ -2022,6 +2038,7 @@ uint32_t AppReader::readerLayoutKey() const {
         READER_LAYOUT_VERSION,
         static_cast<uint32_t>(_fontPx),
         static_cast<uint32_t>(_useOpenSans ? 1 : 0),
+        static_cast<uint32_t>(_justify ? 1 : 0),
         static_cast<uint32_t>(display.width()),
         static_cast<uint32_t>(display.height())
     };
@@ -2105,11 +2122,12 @@ struct MenuRect {
 // from the Sticky's 480 pixels.
 struct MenuLayout {
     int margin, titleBaseline;
-    int sizeLabelY, familyLabelY, turnLabelY, refreshLabelY;
+    int sizeLabelY, familyLabelY, alignLabelY, turnLabelY, refreshLabelY;
     MenuRect sizeStep[4];   // -5, -1, +1, +5
     MenuRect sizeValue;
     MenuRect preview;
     MenuRect family[2];     // Open Sans, FreeSans
+    MenuRect align[2];      // Left, Justified
     MenuRect turn[ReaderFontSize::TURN_COUNT];
     MenuRect refreshDown, refreshValue, refreshUp;
     MenuRect library, resume;
@@ -2149,6 +2167,13 @@ struct MenuLayout {
         const int halfW = (inner - gap) / 2;
         family[0] = {margin, y, halfW, rowH};
         family[1] = {margin + halfW + gap, y, inner - halfW - gap, rowH};
+        y += rowH + sectionGap;
+
+        // Text alignment
+        alignLabelY = y + labelH - u(8);
+        y += labelH;
+        align[0] = {margin, y, halfW, rowH};
+        align[1] = {margin + halfW + gap, y, inner - halfW - gap, rowH};
         y += rowH + sectionGap;
 
         // Page turn
@@ -2257,6 +2282,16 @@ void AppReader::menuTouch(uint16_t x, uint16_t y) {
         _needsRedraw = true;
         return;
     }
+    for (int i = 0; i < 2; i++) {
+        if (!layout.align[i].contains(x, y)) continue;
+        const bool justify = i == 1;
+        if (justify == _justify) return;
+        _justify = justify;
+        if (_textRenderer) _textRenderer->setJustify(justify);
+        _menuLayoutChanged = true;
+        _needsRedraw = true;
+        return;
+    }
     for (int i = 0; i < ReaderFontSize::TURN_COUNT; i++) {
         if (!layout.turn[i].contains(x, y)) continue;
         if (_pageTurnStyle == i) return;
@@ -2343,6 +2378,10 @@ void AppReader::drawMenu() {
                        layout.familyLabelY, FONT_SIZE_BODY);
         drawMenuButton(display, layout.family[0], "Open Sans", _useOpenSans);
         drawMenuButton(display, layout.family[1], "FreeSans", !_useOpenSans);
+
+        fonts.drawText(display, "Text alignment", layout.margin, layout.alignLabelY, FONT_SIZE_BODY);
+        drawMenuButton(display, layout.align[0], "Left", !_justify);
+        drawMenuButton(display, layout.align[1], "Justified", _justify);
 
         fonts.drawText(display, "Page turn", layout.margin, layout.turnLabelY, FONT_SIZE_BODY);
         for (int i = 0; i < ReaderFontSize::TURN_COUNT; i++) {

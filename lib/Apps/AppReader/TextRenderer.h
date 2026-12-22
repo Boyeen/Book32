@@ -47,6 +47,10 @@ public:
     void setFontSize(int size);
     int getFontSize() const { return _fontSize; }
     void setFontFamily(bool useOpenSans);
+    // Full justification: wrapped lines of body paragraphs are spread to the
+    // right margin. Line breaks (and so page breaks) are the same either way.
+    void setJustify(bool justify);
+    bool isJustified() const { return _justify; }
     void setImageSource(EpubLoader* source) { _imageSource = source; }
     bool isUsingOpenSans() const { return _useOpenSans; }
 
@@ -70,12 +74,28 @@ private:
     int _height;
     int _fontSize;
     bool _useOpenSans;
+    bool _justify = false;
     int _charsPerLine;
     int _linesPerPage;
     int _lineHeight; 
     
     bool _fontLoaded = true; // GFX fonts are always "loaded"
     std::vector<RenderedLine> _lineCache;
+
+    // The words of the line being laid out, at their natural positions; drawn
+    // by flushLine once the line ends.
+    struct LineWord {
+        String text;     // font-encoded
+        int x, width;
+        int16_t style;
+        bool justify;    // from a paragraph that may be justified
+        bool centered;   // H1 / H2
+    };
+    std::vector<LineWord> _pendingLine;
+    int _pendingY = 0;
+    // `wrapped`: the line ends because the next word didn't fit (not at the
+    // end of a paragraph or before a forced break).
+    void flushLine(Book32Display& display, bool wrapped, bool draw);
     std::vector<RenderedImage> _renderedImages;
     std::vector<DecodedImageCacheEntry> _decodedImages;
     int _cachedPage = -1;

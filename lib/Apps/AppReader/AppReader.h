@@ -55,6 +55,7 @@ public:
     // from the main loop; re-paginates the current page from the saved position.
     void applyFontSize(int px) override;
     void applyFontFamily(bool useOpenSans) override;
+    void applyJustify(bool justify) override;
     void applyPageTurn(uint8_t style) override;
 
 private:
@@ -143,6 +144,7 @@ private:
     uint8_t _pageTurnStyle = 0;   // ReaderFontSize::PageTurn
     int8_t _turnDirection = 0;    // +1 next, -1 previous: the turn being drawn
     bool _useOpenSans;        // False uses the original FreeSans reader font
+    bool _justify = false;    // Full justification ("justify" in reader_config.json)
     bool _showChapter;
     bool _showPageNumber;
     bool _showReadingPercentage;
