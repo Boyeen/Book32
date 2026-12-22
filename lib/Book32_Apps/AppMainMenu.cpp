@@ -1,3 +1,4 @@
+#include <climits>
 #include <math.h>
 #include "TouchFeedback.h"
 #include "AppMainMenu.h"
@@ -16,6 +17,14 @@
 #include "../Book32_Core/UiScale.h"
 #if BOOK32_HAS_MUSIC
 #include "../Apps/AppAudiobook/AudiobookPlayer.h"
+#endif
+// Metalio: icons in 16 greys (GrayIcons.h, tools/make_gray_icons.py).
+#if defined(BOARD_METALIO_EINK4_PLUS)
+#define GRAY_HOME 1
+#include <vector>
+#include "GrayIcons.h"
+#else
+#define GRAY_HOME 0
 #endif
 
 // No title: the tiles start near the top; the footer names InkDeck.
@@ -58,6 +67,81 @@ static void drawUsbIcon(Book32Display& display, int x, int y) {
     bar(115, 74, 80, 96, 12);
     display.fillRect(x + k(103), y + k(40), k(24), k(22), GxEPD_BLACK);
 }
+
+#if GRAY_HOME
+// Grey icons are drawn twice. In the black-and-white frame they are dithered,
+// which is what stays after a quick update (the battery, the Now playing
+// strip): those are 1-bit and clear the greys. On arriving at the menu (a
+// full draw) the same icons are then shown in real grey, in one grey refresh.
+struct PlacedGrayIcon { const uint8_t* data; int x, y; };
+static std::vector<PlacedGrayIcon> s_grayPlaced;
+
+// The icon's lightness (0..255) at (dx, dy) of the s_iconSize square: the
+// average of the 4-bit source pixels under it.
+static uint8_t grayIconValue(const uint8_t* data, int dx, int dy) {
+    constexpr int N = GrayIcons::SIZE, PITCH = N / 2;
+    const int x0 = dx * N / s_iconSize, x1 = max(x0 + 1, (dx + 1) * N / s_iconSize);
+    const int y0 = dy * N / s_iconSize, y1 = max(y0 + 1, (dy + 1) * N / s_iconSize);
+    unsigned sum = 0, count = 0;
+    for (int sy = y0; sy < y1; ++sy)
+        for (int sx = x0; sx < x1; ++sx) {
+            const uint8_t pair = pgm_read_byte(data + sy * PITCH + sx / 2);
+            sum += (sx & 1) ? (pair & 0x0f) : (pair >> 4);
+            ++count;
+        }
+    return uint8_t(sum * 17 / count);
+}
+
+// Into the black-and-white frame: ordered dither, so a flat grey stays an even
+// pattern (error diffusion would crawl as the icons are redrawn).
+static void drawGrayIconDithered(Book32Display& display, int x, int y, const uint8_t* data) {
+    static const uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+    for (int dy = 0; dy < s_iconSize; ++dy)
+        for (int dx = 0; dx < s_iconSize; ++dx)
+            if (grayIconValue(data, dx, dy) < BAYER[(y + dy) & 3][(x + dx) & 3] * 16 + 8)
+                display.drawPixel(x + dx, y + dy, GxEPD_BLACK);
+}
+
+// The drawn frame with the placed icons in grey, as one grey refresh. False
+// if it could not (the caller then shows the frame as it is).
+static bool showGrayIcons(Book32Display& display) {
+    if (s_grayPlaced.empty()) return false;
+    int x0 = INT_MAX, y0 = INT_MAX, x1 = INT_MIN, y1 = INT_MIN;
+    for (const PlacedGrayIcon& p : s_grayPlaced) {
+        x0 = min(x0, p.x);
+        y0 = min(y0, p.y);
+        x1 = max(x1, p.x + s_iconSize);
+        y1 = max(y1, p.y + s_iconSize);
+    }
+    x0 = max(0, x0);
+    y0 = max(0, y0);
+    x1 = min(int(display.width()), x1);
+    y1 = min(int(display.height()), y1);
+    const int w = x1 - x0, h = y1 - y0;
+    if (w <= 0 || h <= 0) return false;
+    uint8_t* gray = static_cast<uint8_t*>(ps_malloc(size_t(w) * h));
+    if (!gray) return false;
+    // What lies between the icons (their names) as drawn, in black and white.
+    for (int yy = 0; yy < h; ++yy)
+        for (int xx = 0; xx < w; ++xx)
+            gray[size_t(yy) * w + xx] = display.getPixel(x0 + xx, y0 + yy) ? 255 : 0;
+    for (const PlacedGrayIcon& p : s_grayPlaced)
+        for (int dy = 0; dy < s_iconSize; ++dy) {
+            const int yy = p.y + dy - y0;
+            if (yy < 0 || yy >= h) continue;
+            for (int dx = 0; dx < s_iconSize; ++dx) {
+                const int xx = p.x + dx - x0;
+                if (xx >= 0 && xx < w) gray[size_t(yy) * w + xx] = grayIconValue(p.data, dx, dy);
+            }
+        }
+    const uint32_t started = millis();
+    const bool shown = display.drawGrayCover(gray, x0, y0, w, h);
+    free(gray);
+    Serial.printf("Menu: %u grey icons %s in %lu ms\n", unsigned(s_grayPlaced.size()), shown ? "shown" : "failed",
+                  (unsigned long)(millis() - started));
+    return shown;
+}
+#endif
 
 // A square 1-bit bitmap at `dst` px, nearest neighbour, in horizontal runs.
 static void drawIcon(Book32Display& display, int x, int y, const uint8_t* bitmap) {
@@ -404,9 +488,11 @@ void AppMainMenu::draw() {
 #endif
 
     // Use full refresh only on first draw, partial refresh for navigation
+    bool fullDraw = false;
     if (_firstDraw) {
         display.setFullWindow();
         _firstDraw = false;
+        fullDraw = true;
     } else if (_selectionOnlyRedraw) {
         MenuDirtyRect dirty = unionRect(menuItemRect(_previousSelectedIndex, screenW),
                                        menuItemRect(selectedIndex, screenW));
@@ -429,6 +515,12 @@ void AppMainMenu::draw() {
     _stripOnlyRedraw = false;
 
     display.firstPage();
+#if GRAY_HOME
+    // A full draw ends in the grey refresh instead (showGrayIcons).
+    s_grayPlaced.clear();
+    if (fullDraw) display.holdRefresh(true);
+#endif
+    (void)fullDraw;
     do {
         display.fillScreen(GxEPD_WHITE);
         display.setTextColor(GxEPD_BLACK);
@@ -456,6 +548,12 @@ void AppMainMenu::draw() {
 
             TouchFeedback::add(x, y, s_iconSize, s_iconSize, Ui::s(24));
             const uint8_t* icon = app->getIconImage();
+#if GRAY_HOME
+            if (const uint8_t* gray = GrayIcons::find(app->getName())) {
+                drawGrayIconDithered(display, x, y, gray);
+                s_grayPlaced.push_back({gray, x, y});
+            } else
+#endif
             if (icon) {
                 drawIcon(display, x, y, icon);
 #if BOOK32_HAS_INKBOY
@@ -511,6 +609,12 @@ void AppMainMenu::draw() {
 #endif
 
             TouchFeedback::add(x, y, s_iconSize, s_iconSize, Ui::s(24));
+#if GRAY_HOME
+            if (const uint8_t* gray = GrayIcons::find("Update")) {
+                drawGrayIconDithered(display, x, y, gray);
+                s_grayPlaced.push_back({gray, x, y});
+            } else
+#endif
             drawIcon(display, x, y, icon_update_160x160);
 
             String updateText = "Update " + HomeServices::getInstance().updateVersion();
@@ -541,4 +645,10 @@ void AppMainMenu::draw() {
         _lastWifiFooterText = HomeServices::getInstance().footerText();
 
     } while (display.nextPage());
+#if GRAY_HOME
+    if (fullDraw) {
+        display.holdRefresh(false);
+        if (!showGrayIcons(display)) display.refresh(false);
+    }
+#endif
 }
