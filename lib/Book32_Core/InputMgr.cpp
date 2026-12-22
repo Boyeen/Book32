@@ -23,6 +23,9 @@ extern "C" void metalio_expander_unlock(void);
 #endif
 #include "AppMgr.h"
 #include "GamepadMgr.h"
+#include <esp_cpu.h>
+#include <esp_timer.h>
+#include <esp_heap_caps.h>
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include "S31Bluetooth.h"
 #endif
@@ -289,6 +292,38 @@ void InputMgr::pollSerialCommands() {
             else if (!strcmp(what, "off")) MetalioAudio::testSpeaker();
             else if (!strcmp(what, "forget")) MetalioAudio::forgetEarbuds();
             Serial.printf("Serial: %s (%s)\n", line, MetalioAudio::bluetoothStatus().c_str());
+        }
+        else if (!strcmp(line, "bench")) {
+            // The CPU's real clock and memory speeds (display speed checks).
+            const uint32_t c0 = esp_cpu_get_cycle_count();
+            const int64_t t0 = esp_timer_get_time();
+            delayMicroseconds(20000);
+            const uint32_t c1 = esp_cpu_get_cycle_count();
+            const int64_t t1 = esp_timer_get_time();
+            Serial.printf("Bench: CPU %.1f MHz real (asked %u)\n", double(c1 - c0) / double(t1 - t0),
+                          unsigned(getCpuFrequencyMhz()));
+            constexpr size_t N = 512 * 1024;
+            for (int kind = 0; kind < 2; ++kind) {
+                const uint32_t caps = kind ? (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                const size_t n = kind ? 32 * 1024 : N;
+                auto* a = static_cast<uint8_t*>(heap_caps_malloc(n, caps));
+                auto* b = static_cast<uint8_t*>(heap_caps_malloc(n, caps));
+                if (a && b) {
+                    memset(a, 0x5A, n);
+                    const int reps = kind ? 64 : 4;
+                    int64_t s = esp_timer_get_time();
+                    for (int r = 0; r < reps; ++r) memcpy(b, a, n);
+                    const double copyUs = double(esp_timer_get_time() - s);
+                    volatile uint32_t sum = 0;
+                    s = esp_timer_get_time();
+                    for (int r = 0; r < reps; ++r) for (size_t i = 0; i < n; i += 4) sum += *reinterpret_cast<uint32_t*>(a + i);
+                    const double readUs = double(esp_timer_get_time() - s);
+                    Serial.printf("Bench: %s memcpy %.0f MB/s, read %.0f MB/s\n", kind ? "internal" : "PSRAM",
+                                  double(n) * reps / copyUs, double(n) * reps / readUs);
+                }
+                heap_caps_free(a);
+                heap_caps_free(b);
+            }
         }
         else if (!strncmp(line, "s31 ", 4)) {
             // The S31's own Bluetooth (S31Bluetooth): "s31 start | scan | list |

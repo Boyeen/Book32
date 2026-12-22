@@ -68,6 +68,13 @@ void setTestTone(bool on);    // left beep, right beep, sweep (serial test)
 // stream comes in pulses and its task starves CPU 0's idle task (watchdog).
 void update();
 
+// The earbuds' own buttons (AVRCP), once each: from the main loop.
+enum RemoteKey : uint8_t { KEY_NONE, KEY_PLAY_PAUSE, KEY_FORWARD, KEY_BACKWARD };
+RemoteKey takeRemoteKey();
+// The earbuds set the volume themselves (AVRCP absolute volume, swipes on
+// the WH-1000XM5): applied here, so the player sends full-level sound.
+bool absoluteVolume();
+
 String status();              // a short line for screens and the console
 void printStatus();           // serial: state, memory, stream statistics
 }

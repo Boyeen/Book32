@@ -65,11 +65,29 @@ bool parseBda(const String& text, esp_bd_addr_t out) {
     return true;
 }
 
+// Absolute volume (AVRCP 1.4): earbuds such as the WH-1000XM5 leave the
+// volume to the player, so their swipes arrive as "set volume N" (0..127)
+// and the samples are scaled here. Kept in NVS ("vol").
+constexpr uint8_t DEFAULT_VOLUME = 70;
+constexpr int VOLUME_STEP_FACTOR = 2;  // headphone swipe steps, made larger
+std::atomic<uint8_t> s_absVolume{DEFAULT_VOLUME};
+std::atomic<int32_t> s_volumeGain{0};          // Q15; set from s_absVolume
+std::atomic<bool> s_absVolumeUsed{false};      // these earbuds asked for it
+std::atomic<bool> s_volumeNotify{false};       // they want to hear of changes
+std::atomic<uint32_t> s_volumeChangedAt{0};    // to save it once the swipes stop
+
+void setGain(uint8_t volume) {
+    const float v = volume / 127.0f;
+    s_volumeGain = int32_t(32768 * v * v);  // the same square curve as the speaker
+}
+
 void loadEarbuds() {
     Preferences prefs;
     if (!prefs.begin(PREFS, true)) return;  // nothing saved yet
     const String a = prefs.getString("addr", ""), n = prefs.getString("name", "");
+    s_absVolume = prefs.getUChar("vol", DEFAULT_VOLUME);
     prefs.end();
+    setGain(s_absVolume);
     lock();
     s_address = a;
     s_name = n;
@@ -124,8 +142,14 @@ int32_t onData(uint8_t* buf, int32_t len) {
         const uint32_t n = available < frames ? available : frames;
         for (uint32_t i = 0; i < n; ++i) {
             const int16_t* f = s_ring + 2 * ((tail + i) & RING_MASK);
-            out[2 * i] = f[0];
-            out[2 * i + 1] = f[1];
+            if (s_absVolumeUsed.load()) {
+                const int32_t g = s_volumeGain.load();
+                out[2 * i] = int16_t((f[0] * g) >> 15);
+                out[2 * i + 1] = int16_t((f[1] * g) >> 15);
+            } else {
+                out[2 * i] = f[0];
+                out[2 * i + 1] = f[1];
+            }
         }
         if (n) s_tail.store(tail + n);
         if (n < frames) {
@@ -254,6 +278,8 @@ void onA2d(esp_a2d_cb_event_t event, esp_a2d_cb_param_t* param) {
                 s_state = S31Bluetooth::READY;
                 if (was && !asked) s_dropped = true;
                 s_flush = true;  // what was queued for them is stale by the time they are back
+                s_absVolumeUsed = false;  // the next earbuds say again whether they set it
+                s_volumeNotify = false;
                 Serial.printf("S31 Bluetooth: disconnected%s\n", asked ? "" : " (not asked)");
             }
             break;
@@ -286,7 +312,92 @@ void onA2d(esp_a2d_cb_event_t event, esp_a2d_cb_param_t* param) {
     }
 }
 
-void onAvrc(esp_avrc_ct_cb_event_t, esp_avrc_ct_cb_param_t*) {}
+// As AVRCP controller: watch the earbuds' own volume (their swipes change
+// it). Absolute-volume earbuds such as the WH-1000XM5 report each change and
+// may wait for the player to confirm it.
+void onAvrc(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t* param) {
+    switch (event) {
+        case ESP_AVRC_CT_CONNECTION_STATE_EVT:
+            Serial.printf("S31 Bluetooth: remote control link %s\n", param->conn_stat.connected ? "up" : "down");
+            if (param->conn_stat.connected) esp_avrc_ct_send_get_rn_capabilities_cmd(0);
+            break;
+        case ESP_AVRC_CT_GET_RN_CAPABILITIES_RSP_EVT: {
+            const bool volume = esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_TEST,
+                                                                   &param->get_rn_caps_rsp.evt_set, ESP_AVRC_RN_VOLUME_CHANGE);
+            Serial.printf("S31 Bluetooth: earbuds report volume changes: %s\n", volume ? "yes" : "no");
+            if (volume) esp_avrc_ct_send_register_notification_cmd(1, ESP_AVRC_RN_VOLUME_CHANGE, 0);
+            break;
+        }
+        case ESP_AVRC_CT_CHANGE_NOTIFY_EVT:
+            if (param->change_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
+                // Their own steps are small; each swipe step counts twice
+                // (our own setting echoing back is just noted).
+                static int s_lastVolume = -1, s_sentVolume = -1;
+                const int v = param->change_ntf.event_parameter.volume;
+                esp_avrc_ct_send_register_notification_cmd(1, ESP_AVRC_RN_VOLUME_CHANGE, 0);  // the next one
+                if (v == s_sentVolume || s_lastVolume < 0) {
+                    Serial.printf("S31 Bluetooth: earbuds report volume %d of 127\n", v);
+                    s_lastVolume = v;
+                    s_sentVolume = -1;
+                    break;
+                }
+                int target = s_lastVolume + VOLUME_STEP_FACTOR * (v - s_lastVolume);
+                target = target < 0 ? 0 : (target > 127 ? 127 : target);
+                Serial.printf("S31 Bluetooth: earbuds volume %d -> %d, set to %d\n", s_lastVolume, v, target);
+                s_lastVolume = target;
+                s_sentVolume = target;
+                esp_avrc_ct_send_set_absolute_volume_cmd(2, uint8_t(target));
+            }
+            break;
+        case ESP_AVRC_CT_SET_ABSOLUTE_VOLUME_RSP_EVT:
+            Serial.printf("S31 Bluetooth: earbuds set volume %u\n", unsigned(param->set_volume_rsp.volume));
+            break;
+        case ESP_AVRC_CT_REMOTE_FEATURES_EVT:
+            Serial.printf("S31 Bluetooth: earbuds remote-control features 0x%lx\n", (unsigned long)param->rmt_feats.feat_mask);
+            break;
+        default:
+            break;
+    }
+}
+
+// The earbuds' own buttons: AVRCP pass-through commands to us as the target.
+// Taken by the main loop (takeRemoteKey()); this runs on Bluedroid's task.
+std::atomic<uint8_t> s_remoteKey{0};
+void onAvrcTarget(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t* param) {
+    if (event == ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT && param->reg_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
+        s_absVolumeUsed = true;
+        s_volumeNotify = true;
+        esp_avrc_rn_param_t rn = {};
+        rn.volume = s_absVolume.load();
+        esp_avrc_tg_send_rn_rsp(ESP_AVRC_RN_VOLUME_CHANGE, ESP_AVRC_RN_RSP_INTERIM, &rn);
+        Serial.printf("S31 Bluetooth: the earbuds use absolute volume (now %u of 127)\n", unsigned(rn.volume));
+        return;
+    }
+    if (event == ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT) {
+        s_absVolumeUsed = true;
+        s_absVolume = param->set_abs_vol.volume;
+        setGain(param->set_abs_vol.volume);
+        s_volumeChangedAt = millis() | 1;
+        Serial.printf("S31 Bluetooth: earbuds volume %u of 127\n", unsigned(param->set_abs_vol.volume));
+        if (s_volumeNotify.exchange(false)) {
+            esp_avrc_rn_param_t rn = {};
+            rn.volume = param->set_abs_vol.volume;
+            esp_avrc_tg_send_rn_rsp(ESP_AVRC_RN_VOLUME_CHANGE, ESP_AVRC_RN_RSP_CHANGED, &rn);
+        }
+        return;
+    }
+    if (event != ESP_AVRC_TG_PASSTHROUGH_CMD_EVT || param->psth_cmd.key_state != ESP_AVRC_PT_CMD_STATE_PRESSED) return;
+    S31Bluetooth::RemoteKey key = S31Bluetooth::KEY_NONE;
+    switch (param->psth_cmd.key_code) {
+        case ESP_AVRC_PT_CMD_PLAY:
+        case ESP_AVRC_PT_CMD_PAUSE: key = S31Bluetooth::KEY_PLAY_PAUSE; break;
+        case ESP_AVRC_PT_CMD_FORWARD: key = S31Bluetooth::KEY_FORWARD; break;
+        case ESP_AVRC_PT_CMD_BACKWARD: key = S31Bluetooth::KEY_BACKWARD; break;
+        default: break;
+    }
+    Serial.printf("S31 Bluetooth: earbuds button 0x%02X\n", param->psth_cmd.key_code);
+    if (key != S31Bluetooth::KEY_NONE) s_remoteKey = key;
+}
 }  // namespace
 
 namespace S31Bluetooth {
@@ -325,6 +436,16 @@ bool start() {
     esp_bt_gap_register_callback(onGap);
     esp_avrc_ct_init();
     esp_avrc_ct_register_callback(onAvrc);
+    esp_avrc_tg_register_callback(onAvrcTarget);
+    if (esp_avrc_tg_init() == ESP_OK) {
+        esp_avrc_psth_bit_mask_t keys = {};
+        for (uint8_t k : {ESP_AVRC_PT_CMD_PLAY, ESP_AVRC_PT_CMD_PAUSE, ESP_AVRC_PT_CMD_FORWARD, ESP_AVRC_PT_CMD_BACKWARD})
+            esp_avrc_psth_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_SET, &keys, esp_avrc_pt_cmd_t(k));
+        esp_avrc_tg_set_psth_cmd_filter(ESP_AVRC_PSTH_FILTER_SUPPORTED_CMD, &keys);
+        esp_avrc_rn_evt_cap_mask_t events = {};
+        esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_SET, &events, ESP_AVRC_RN_VOLUME_CHANGE);
+        esp_avrc_tg_set_rn_evt_cap(&events);
+    }
     if ((e = esp_a2d_register_callback(onA2d)) != ESP_OK ||
         (e = esp_a2d_source_register_data_callback(onData)) != ESP_OK ||
         (e = esp_a2d_source_init()) != ESP_OK) {
@@ -482,6 +603,13 @@ void setTestTone(bool on) {
 }
 
 void update() {
+    // The earbuds' volume, saved once the swipes have stopped for 2 s.
+    const uint32_t changedAt = s_volumeChangedAt.load();
+    if (changedAt && millis() - changedAt > 2000) {
+        s_volumeChangedAt = 0;
+        Preferences prefs;
+        if (prefs.begin(PREFS, false)) { prefs.putUChar("vol", s_absVolume.load()); prefs.end(); }
+    }
     // A connect can go unanswered (seen while Wi-Fi was busy): give up after 15 s.
     static uint32_t connectingSince = 0;
     if (s_state.load() == CONNECTING) {
@@ -521,6 +649,10 @@ void update() {
     if (want) BatteryMgr::getInstance().holdFullSpeed();  // the main loop: at once
     else BatteryMgr::getInstance().releaseFullSpeed();
 }
+
+bool absoluteVolume() { return s_absVolumeUsed.load(); }
+
+RemoteKey takeRemoteKey() { return RemoteKey(s_remoteKey.exchange(0)); }
 
 String status() {
     switch (s_state.load()) {

@@ -636,7 +636,9 @@ void streamFrames(const int16_t* data, int channels, size_t frames, unsigned rat
             if (!s_btBatch) { refuse(16, "no memory for the earbuds' batch"); return; }
         }
         const uint8_t v = min<uint8_t>(volume, 100);
-        s_btGain = int32_t(65536.0f * (float(v) * v / 10000.0f));
+        // Earbuds with absolute volume set their own level (S31Bluetooth
+        // scales the samples); the reader's volume is for the speaker then.
+        s_btGain = S31Bluetooth::absoluteVolume() ? 65536 : int32_t(65536.0f * (float(v) * v / 10000.0f));
         s_btBatchFrames = 0;
         const bool starting = !s_btStreamAt.load();
         s_btStreamAt = millis() | 1;

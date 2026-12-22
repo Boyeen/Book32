@@ -19,6 +19,15 @@
 namespace {
 constexpr uint32_t BUFFER_MS = 70;     // queued audio before the decoder waits
 constexpr uint32_t EARBUDS_BUFFER_MS = 200;  // of the S31Bluetooth ring's 370 ms
+// The Metalio draws its panel from the main loop, row by row, on core 1: a
+// decoder there (above the loop's priority) slowed full redraws by 70% while
+// a book played. Core 0 has Bluetooth and Wi-Fi above it, which the 200 ms
+// earbuds buffer rides out.
+#if defined(BOARD_METALIO_EINK4_PLUS)
+constexpr BaseType_t DECODE_CORE = 0;
+#else
+constexpr BaseType_t DECODE_CORE = 1;
+#endif
 constexpr size_t IN_SIZE = 16384;      // MP3 read buffer
 constexpr uint32_t SAVE_EVERY_MS = 20000;
 constexpr uint32_t REWIND_ON_RESUME_MS = 3000;
@@ -359,7 +368,7 @@ void AudiobookPlayer::update() {
 // books (its buffers are in PSRAM).
 bool AudiobookPlayer::ensureTask() {
     if (_task) return true;
-    if (xTaskCreatePinnedToCoreWithCaps(decodeTask, "BookDecode", 24576, this, 3, &_task, 1,
+    if (xTaskCreatePinnedToCoreWithCaps(decodeTask, "BookDecode", 24576, this, 3, &_task, DECODE_CORE,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         _task = nullptr;
         _message = "Not enough memory to play";

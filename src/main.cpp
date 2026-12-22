@@ -424,6 +424,17 @@ void loop() {
     AudiobookPlayer::instance().update();  // plays on whichever app is open
 #if defined(BOARD_METALIO_EINK4_PLUS)
     S31Bluetooth::update();  // full CPU speed while earbuds are in use
+#if BOOK32_HAS_MUSIC
+    // The earbuds' buttons work the audiobook (as its Play and 30 s buttons).
+    switch (S31Bluetooth::takeRemoteKey()) {
+        case S31Bluetooth::KEY_PLAY_PAUSE:
+            if (AudiobookPlayer::instance().playing()) AudiobookPlayer::instance().togglePause();
+            break;
+        case S31Bluetooth::KEY_FORWARD: AudiobookPlayer::instance().skip(30); break;
+        case S31Bluetooth::KEY_BACKWARD: AudiobookPlayer::instance().skip(-30); break;
+        default: break;
+    }
+#endif
     {
         // Once start-up Wi-Fi is done: a connect while it runs can go unanswered.
         static bool earbudsTried = false;
