@@ -71,6 +71,9 @@ private:
     bool _libraryFirstDraw;
     bool _librarySelectionOnlyRedraw;
     bool _resumeSavedBookOnStart;
+    // Opening the app from the menu reopens the last book, unless the reader
+    // was last left from the bookshelf.
+    bool _reopenOnStart = true;
     int _previousBookIndex;
     void scanBooks();
     void showOpenFailure(const String& title);

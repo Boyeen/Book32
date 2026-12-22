@@ -577,6 +577,10 @@ void AppReader::start() {
         if (!openSavedProgress()) {
             markProgressInactive();
         }
+    } else if (!_home && _reopenOnStart) {
+        // From the app menu: back into the book being read (no book, or one
+        // gone from the card: the bookshelf).
+        openSavedProgress();
     }
 }
 
@@ -584,6 +588,8 @@ void AppReader::stop() {
     leaveHome();
     _pageTurnStartedAt = 0;  // a turn not drawn before leaving is not a turn
     BatteryMgr::getInstance().setReaderActive(false);
+    // Left from a book: reopen it next time; from the bookshelf: the bookshelf.
+    if (!_stoppingForSleep) _reopenOnStart = _state == VIEW_READING;
     // Leaving the reader marks the book closed; sleeping keeps it marked to
     // reopen, as waking restarts the device.
     closeBook(!_stoppingForSleep);
