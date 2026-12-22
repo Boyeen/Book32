@@ -54,5 +54,9 @@ private:
     String _lastOutput;
     int _lastVolume = -1;
     uint32_t _drawnRevision = 0;
+    // The list as last drawn: a new folder or page gets a clean refresh, as
+    // quick partial updates leave a shadow of the text that was there.
+    String _drawnFolder;
+    int _drawnTop = -1;
 };
 #endif

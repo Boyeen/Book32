@@ -73,7 +73,7 @@ private:
     uint8_t _sleepChoice = 0;
     uint32_t _sleepAt = 0;
     String _message;
-    uint32_t _revision = 0;
+    std::atomic<uint32_t> _revision{0};  // bumped by the UI and the decoder task
     bool _active = false;         // holding full CPU speed
     bool _onEarbuds = false;
 

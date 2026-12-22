@@ -308,8 +308,12 @@ uint32_t AudiobookPlayer::sleepLeftMs() const {
     return left > 0 ? uint32_t(left) : 0;
 }
 
+// The part asked for, while something plays: _playingIndex trails a new
+// choice until the decoder task opens it, and _files is already the new
+// book's list, so it would name the wrong part (the old place in the new list).
 String AudiobookPlayer::partName() const {
-    const int index = _playingIndex.load();
+    if (_playingIndex.load() < 0) return String("");
+    const int index = _current;
     return (index >= 0 && index < int(_files.size())) ? _files[index] : String("");
 }
 
@@ -471,6 +475,7 @@ void AudiobookPlayer::decodeLoop() {
                 rsRight.reset();
                 _playingIndex = index;
                 _paused = false;
+                changed();  // the screen shows the part now playing
                 Serial.printf("Audiobook: playing %s from byte %u\n", path.c_str(), unsigned(startByte));
             } else {
                 Serial.printf("Audiobook: cannot open %s\n", path.c_str());

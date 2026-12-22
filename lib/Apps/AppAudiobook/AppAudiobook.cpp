@@ -12,6 +12,8 @@
 #include "UiScale.h"
 #include "icon_audiobook.h"
 #include "../Book32_Core/Book32FS.h"
+#include "../Book32_Core/ReaderFontSize.h"
+#include <ArduinoJson.h>
 #include <algorithm>
 
 const uint8_t* AppAudiobook::getIconImage() { return icon_audiobook_160x160; }
@@ -69,20 +71,84 @@ String outputLabel() {
 }
 
 int listTop() { return AppHeader::height() + Ui::s(52); }
-int rowHeight() { return Ui::s(52); }
+// The list's text follows the Reader's font size (/reader_config.json), as
+// near as the UI fonts go: FreeSans 9, 12, 18 and 24 pt, at 141 dpi, so
+// about 18, 24, 35 and 47 px. The row fits the text. Set in start().
+int s_listFont = Ui::s(FONT_SIZE_MENU), s_smallFont = Ui::s(FONT_SIZE_SMALL), s_rowHeight = Ui::s(52);
+
+void pickFonts() {
+    int px = ReaderFontSize::defaultPx();
+    File f = EbookFS.exists("/reader_config.json") ? EbookFS.open("/reader_config.json", "r")
+                                                  : SystemFS.open("/reader_config.json", "r");
+    if (f) {
+        DynamicJsonDocument doc(768);
+        if (!deserializeJson(doc, f)) px = ReaderFontSize::fromConfig(doc);
+        f.close();
+    }
+    // FontMgr's sizes: 30 and up is 24 pt, 22 is 18 pt, 16 is 12 pt, below is 9 pt.
+    s_listFont = px >= 41 ? 30 : px >= 30 ? 22 : px >= 21 ? 16 : 14;
+    s_smallFont = s_listFont == 30 ? 22 : s_listFont == 22 ? 16 : 14;
+    s_rowHeight = FontMgr::getInstance().getTextHeight(s_listFont) + Ui::s(14);
+    Serial.printf("Audiobooks: reader font %d px -> list font %d, rows %d px\n", px, s_listFont, s_rowHeight);
+}
+
+int rowHeight() { return s_rowHeight; }
+// The baseline that centres a line of `font` in a row starting at `y`.
+int rowBaseline(int y, int font) {
+    return y + (rowHeight() - Ui::s(4) + FontMgr::getInstance().getTextHeight(font) * 3 / 5) / 2;
+}
 int panelHeight() { return Ui::s(252); }
 int optionsTop() { return Ui::s(96); }
 int optionsHeight() { return Ui::s(52); }
 int buttonsTop() { return Ui::s(160); }
 enum Button { BTN_UP, BTN_BACK30, BTN_PLAY, BTN_FWD30, BTN_DOWN, BTN_COUNT };
+
+bool isAudiobookFolderName(String name) {
+    name.toLowerCase();
+    return name == "audiobooks" || name == "audiobook" || name == "audio books";
+}
+
+// The card's audiobooks folder: "/audiobooks", else one a few folders down
+// (the stock Metalio firmware keeps them in /metalio/e-ink/audiobooks), found
+// breadth first so the shallowest wins. "/" when there is none. The card only
+// changes over a restart (the USB drive restarts), so it is looked up once.
+String findAudiobookRoot() {
+    static String found;
+    if (found.length()) return found;
+    std::vector<String> level{"/"};
+    for (int depth = 0; depth < 4 && !level.empty(); ++depth) {
+        std::vector<String> next;
+        for (const String& path : level) {
+            File dir = EbookFS.open(path);
+            if (!dir || !dir.isDirectory()) continue;
+            int seen = 0;
+            for (File f = dir.openNextFile(); f && seen < 200; f = dir.openNextFile(), ++seen) {
+                if (!f.isDirectory()) continue;
+                String name = f.name();
+                name = name.substring(name.lastIndexOf('/') + 1);
+                if (name.startsWith(".") || name == "System Volume Information" || name == "LOST.DIR") continue;
+                const String child = path == "/" ? "/" + name : path + "/" + name;
+                if (isAudiobookFolderName(name)) {
+                    dir.close();
+                    Serial.printf("Audiobooks: folder %s\n", child.c_str());
+                    return found = child;
+                }
+                next.push_back(child);
+            }
+            dir.close();
+        }
+        level.swap(next);
+    }
+    Serial.println("Audiobooks: no audiobooks folder; showing the whole card");
+    return found = "/";
+}
 }  // namespace
 
 // --- Lifecycle ----------------------------------------------------------------
 
 void AppAudiobook::start() {
-    File dir = EbookFS.open("/audiobooks");
-    _root = (dir && dir.isDirectory()) ? "/audiobooks" : "/";
-    dir.close();
+    _root = findAudiobookRoot();
+    pickFonts();
     _firstDraw = true;
     _lastOutput = outputLabel();
     // Back to the book that plays, else the first screen.
@@ -306,14 +372,16 @@ void AppAudiobook::drawScreen(bool panelOnly) {
     const int w = display.width(), h = display.height();
     const int panelTop = h - panelHeight();
     const int pad = Ui::s(16);
-    const int body = Ui::s(FONT_SIZE_BODY), small = Ui::s(FONT_SIZE_SMALL), menu = Ui::s(FONT_SIZE_MENU);
+    const int body = s_listFont, small = s_smallFont, menu = s_listFont;
 
     AudiobookPlayer& p = player();
     _drawnRevision = p.revision();
     const bool playing = p.playing();
     const String playingName = p.partName();
 
-    if (_firstDraw) { display.setFullWindow(); _firstDraw = false; }
+    const bool listChanged = _folder != _drawnFolder || _top != _drawnTop;
+    if (!panelOnly) { _drawnFolder = _folder; _drawnTop = _top; }
+    if (_firstDraw || (!panelOnly && listChanged)) { display.setFullWindow(); _firstDraw = false; }
     else if (panelOnly) display.setPartialWindow(0, panelTop, w, panelHeight());
     else display.setPartialWindow(0, 0, w, h);
 
@@ -344,7 +412,7 @@ void AppAudiobook::drawScreen(bool panelOnly) {
                 if (e.resume) label = "Continue: " + lastPart(_resumeFolder) + " - " + stripMp3(_resumeFile);
                 else if (e.folder) label = e.name + "  >";
                 else label = (isPlaying ? (p.paused() ? "|| " : "> ") : "") + stripMp3(e.name);
-                fonts.drawText(display, fitText(label, w - 2 * pad, menu).c_str(), pad, y + Ui::s(34), menu,
+                fonts.drawText(display, fitText(label, w - 2 * pad, menu).c_str(), pad, rowBaseline(y, menu), menu,
                                isPlaying ? GxEPD_WHITE : GxEPD_BLACK);
                 if (e.resume) display.drawFastHLine(pad, y + rowHeight() - Ui::s(2), w - 2 * pad, GxEPD_BLACK);
             }
