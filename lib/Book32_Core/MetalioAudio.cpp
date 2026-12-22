@@ -42,7 +42,7 @@ std::atomic<uint8_t> s_toneVolume{0};
 TaskHandle_t s_toneTask = nullptr;
 int32_t* s_toneBuffer = nullptr;
 
-// The stream: a ring of 16 kHz mono samples (PSRAM, 16 KB), filled by the
+// The stream: a ring of 16 kHz stereo frames (PSRAM, 32 KB), filled by the
 // emulator (stream(), the only writer of s_head) and drained by the task
 // (the only writer of s_tail). Play starts with STREAM_PREFILL buffered
 // (covers the 33 ms batches of two frames at 30 fps); the producer nudges
@@ -53,7 +53,9 @@ constexpr uint32_t RING_SIZE = 8192, RING_MASK = RING_SIZE - 1;  // room for the
 // playback (re)starts at 400 (25 ms).
 constexpr uint32_t STREAM_PREFILL = 400, STREAM_LOW = 480, STREAM_HIGH = 960, STREAM_CAP = 1800;
 constexpr uint32_t STREAM_TIMEOUT_MS = 250;
-int16_t* s_ring = nullptr;
+int16_t* s_ring = nullptr;  // RING_SIZE frames of left, right
+// Earbuds get the two channels; the speaker (one) gets their mix.
+std::atomic<bool> s_earbuds{false};      // connected, sound goes there
 std::atomic<uint32_t> s_head{0}, s_tail{0};
 std::atomic<bool> s_streaming{false}, s_flush{false};
 std::atomic<uint8_t> s_streamVolume{0};
@@ -74,11 +76,11 @@ std::atomic<bool> s_powerCycleWanted{false};
 struct Resampler {
     unsigned rate = 0;
     uint32_t pos = 0;      // box filter: output phase, in input-rate units
-    int32_t sum = 0;
+    int32_t sum[2] = {0, 0};
     int count = 0;
     uint32_t frac = 0;     // linear: position past `prev`, Q16
-    int32_t prev = 0;
-    int32_t dcIn = 0, dcOut = 0;  // DC blocker
+    int32_t prev[2] = {0, 0};
+    int32_t dcIn[2] = {0, 0}, dcOut[2] = {0, 0};  // DC blocker
 } s_rs;
 
 // A touch click, from the sound task: after the wait an amplifier that was
@@ -145,13 +147,25 @@ void soundTask(void*) {
             level = int32_t(0x7FFFFFFF * 0.25f * (float(volume) * volume / 10000.0f));
             step = uint32_t((uint64_t(hz) << 16) / SAMPLE_RATE);
         }
+        const bool earbuds = s_earbuds.load();
         for (int i = 0; i < TONE_FRAMES; ++i) {
-            int64_t v = 0;
-            if (i < n) v = int64_t(s_ring[(tail + i) & RING_MASK]) * gain;
-            if (hz) { v += (phase & 0x8000) ? -level : level; phase += step; }
-            if (v > INT32_MAX) v = INT32_MAX;
-            else if (v < INT32_MIN) v = INT32_MIN;
-            s_toneBuffer[2 * i] = s_toneBuffer[2 * i + 1] = int32_t(v);
+            int64_t l = 0, r = 0;
+            if (i < n) {
+                const int16_t* f = s_ring + 2 * ((tail + i) & RING_MASK);
+                l = f[0];
+                r = f[1];
+                if (!earbuds) l = r = (l + r) / 2;
+                l *= gain;
+                r *= gain;
+            }
+            if (hz) {
+                const int64_t v = (phase & 0x8000) ? -level : level;
+                phase += step;
+                l += v;
+                r += v;
+            }
+            s_toneBuffer[2 * i] = int32_t(l > INT32_MAX ? INT32_MAX : l < INT32_MIN ? INT32_MIN : l);
+            s_toneBuffer[2 * i + 1] = int32_t(r > INT32_MAX ? INT32_MAX : r < INT32_MIN ? INT32_MIN : r);
         }
         if (n) s_tail.store(tail + n);
         size_t written = 0;
@@ -188,16 +202,21 @@ bool soundTaskReady() {
     return true;
 }
 
-// One resampled 16 kHz sample: DC blocked (about 13 Hz), into the ring.
-inline void pushSample(int32_t x, uint32_t& head, uint32_t& fill) {
-    // y = x - x[-1] + 0.995 y[-1]
-    int32_t y = x - s_rs.dcIn + ((s_rs.dcOut * 32604) >> 15);
-    s_rs.dcIn = x;
-    s_rs.dcOut = y;
-    if (y > 32767) y = 32767;
-    else if (y < -32768) y = -32768;
+// DC blocker (about 13 Hz) for one channel: y = x - x[-1] + 0.995 y[-1].
+inline int16_t dcBlock(int c, int32_t x) {
+    const int32_t y = x - s_rs.dcIn[c] + ((s_rs.dcOut[c] * 32604) >> 15);
+    s_rs.dcIn[c] = x;
+    s_rs.dcOut[c] = y;
+    return int16_t(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
+}
+
+// One resampled 16 kHz frame, DC blocked, into the ring.
+inline void pushSample(int32_t l, int32_t r, uint32_t& head, uint32_t& fill) {
+    const int16_t yl = dcBlock(0, l), yr = dcBlock(1, r);
     if (fill >= STREAM_CAP) { ++s_droppedSamples; return; }
-    s_ring[head & RING_MASK] = int16_t(y);
+    int16_t* f = s_ring + 2 * (head & RING_MASK);
+    f[0] = yl;
+    f[1] = yr;
     ++head;
     ++fill;
 }
@@ -216,7 +235,6 @@ String s_status = "Speaker";
 String s_savedAddress, s_savedName;
 std::atomic<uint32_t> s_devicesRevision{0};
 std::atomic<uint8_t> s_mode{0};          // the chip's mode, from "SET MODE n"
-std::atomic<bool> s_earbuds{false};      // connected, sound goes there
 // The chip's own view of the link: it reconnects remembered earbuds by itself
 // when it enters mode 2 ("RECONNECT DEVICE NAME", then "CONNECT SUCCESS").
 std::atomic<bool> s_linkUp{false};
@@ -618,17 +636,19 @@ void tone(unsigned hz, uint8_t volume) {
     if (starting) xTaskNotifyGive(s_toneTask);
 }
 
-void stream(const int16_t* mono, size_t frames, unsigned rate, uint8_t volume, bool exactRate) {
+namespace {
+// data: frames of `channels` (1 or 2) samples.
+void streamFrames(const int16_t* data, int channels, size_t frames, unsigned rate, uint8_t volume, bool exactRate) {
     static uint8_t reported = 0;  // each reason once
     auto refuse = [](uint8_t bit, const char* why) {
         if (!(reported & bit)) { reported |= bit; Serial.printf("Metalio audio: no game sound: %s\n", why); }
     };
     if (!s_ready || !s_tx) { refuse(1, s_ready ? "I2S not running" : "speaker not ready"); return; }
-    if (!mono || !frames || rate < 1000) { refuse(2, "no samples from the emulator"); return; }
+    if (!data || !frames || rate < 1000) { refuse(2, "no samples from the emulator"); return; }
     if (!volume) { if (s_streaming.load()) streamStop(); return; }
     if (!s_ring) {
-        s_ring = static_cast<int16_t*>(heap_caps_calloc(RING_SIZE, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!s_ring) s_ring = static_cast<int16_t*>(heap_caps_calloc(RING_SIZE, sizeof(int16_t), MALLOC_CAP_8BIT));
+        s_ring = static_cast<int16_t*>(heap_caps_calloc(RING_SIZE * 2, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!s_ring) s_ring = static_cast<int16_t*>(heap_caps_calloc(RING_SIZE * 2, sizeof(int16_t), MALLOC_CAP_8BIT));
         if (!s_ring) { refuse(4, "no memory for the ring"); return; }
     }
     if (!soundTaskReady()) { refuse(8, "sound task or its DMA buffer could not be made (internal RAM)"); return; }
@@ -658,13 +678,15 @@ void stream(const int16_t* mono, size_t frames, unsigned rate, uint8_t volume, b
     if (rate >= out * 3 / 2) {
         // Down (Game Boy 44.1 kHz): the average of the inputs in each output.
         for (size_t i = 0; i < frames; ++i) {
-            s_rs.sum += mono[i];
+            const int16_t* f = data + i * channels;
+            s_rs.sum[0] += f[0];
+            s_rs.sum[1] += f[channels - 1];
             ++s_rs.count;
             s_rs.pos += out;
             if (s_rs.pos >= rate) {
                 s_rs.pos -= rate;
-                pushSample(s_rs.sum / s_rs.count, head, fill);
-                s_rs.sum = 0;
+                pushSample(s_rs.sum[0] / s_rs.count, s_rs.sum[1] / s_rs.count, head, fill);
+                s_rs.sum[0] = s_rs.sum[1] = 0;
                 s_rs.count = 0;
             }
         }
@@ -672,13 +694,15 @@ void stream(const int16_t* mono, size_t frames, unsigned rate, uint8_t volume, b
         // Near or up (NES 16 kHz): linear interpolation.
         const uint32_t step = uint32_t((uint64_t(rate) << 16) / out);
         for (size_t i = 0; i < frames; ++i) {
-            const int32_t x = mono[i];
+            const int32_t xl = data[i * channels], xr = data[i * channels + channels - 1];
             while (s_rs.frac < 65536) {
-                pushSample(s_rs.prev + int32_t((int64_t(x - s_rs.prev) * s_rs.frac) >> 16), head, fill);
+                pushSample(s_rs.prev[0] + int32_t((int64_t(xl - s_rs.prev[0]) * s_rs.frac) >> 16),
+                           s_rs.prev[1] + int32_t((int64_t(xr - s_rs.prev[1]) * s_rs.frac) >> 16), head, fill);
                 s_rs.frac += step;
             }
             s_rs.frac -= 65536;
-            s_rs.prev = x;
+            s_rs.prev[0] = xl;
+            s_rs.prev[1] = xr;
         }
     }
     s_head.store(head);
@@ -686,6 +710,15 @@ void stream(const int16_t* mono, size_t frames, unsigned rate, uint8_t volume, b
         s_streaming = true;
         xTaskNotifyGive(s_toneTask);
     }
+}
+}  // namespace
+
+void stream(const int16_t* mono, size_t frames, unsigned rate, uint8_t volume, bool exactRate) {
+    streamFrames(mono, 1, frames, rate, volume, exactRate);
+}
+
+void streamStereo(const int16_t* leftRight, size_t frames, unsigned rate, uint8_t volume, bool exactRate) {
+    streamFrames(leftRight, 2, frames, rate, volume, exactRate);
 }
 
 void streamStop() {

@@ -415,12 +415,15 @@ void AudiobookPlayer::decodeLoop() {
     auto* dec = static_cast<mp3dec_t*>(psramAlloc(sizeof(mp3dec_t)));
     auto* in = static_cast<uint8_t*>(psramAlloc(IN_SIZE));
     auto* pcm = static_cast<int16_t*>(psramAlloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t)));
-    constexpr size_t OUT_MAX = 4096;
-    auto* out = static_cast<int16_t*>(psramAlloc(OUT_MAX * sizeof(int16_t)));
-    Resampler rs;
-    if (!dec || !in || !pcm || !out || !rs.begin()) {
+    // Stereo: each channel through its own resampler, then interleaved again.
+    constexpr size_t CH_MAX = MINIMP3_MAX_SAMPLES_PER_FRAME / 2, OUT_MAX = 4096;
+    auto* ch = static_cast<int16_t*>(psramAlloc(2 * CH_MAX * sizeof(int16_t)));
+    // out: left, right (OUT_MAX each), then the interleaved frames (2 * OUT_MAX).
+    auto* out = static_cast<int16_t*>(psramAlloc(4 * OUT_MAX * sizeof(int16_t)));
+    Resampler rs, rsRight;
+    if (!dec || !in || !pcm || !ch || !out || !rs.begin() || !rsRight.begin()) {
         Serial.println("Audiobook: no memory for the decoder");
-        free(dec); free(in); free(pcm); free(out); rs.end();
+        free(dec); free(in); free(pcm); free(ch); free(out); rs.end(); rsRight.end();
         return;
     }
     File file;
@@ -465,6 +468,7 @@ void AudiobookPlayer::decodeLoop() {
                 _bytePos = file.position();
                 mp3dec_init(dec);
                 rs.reset();
+                rsRight.reset();
                 _playingIndex = index;
                 _paused = false;
                 Serial.printf("Audiobook: playing %s from byte %u\n", path.c_str(), unsigned(startByte));
@@ -505,11 +509,26 @@ void AudiobookPlayer::decodeLoop() {
         }
         _bytePos = uint32_t(file.position() - inLen);
         if (samples > 0 && info.hz > 0) {
-            if (info.channels == 2)
-                for (int i = 0; i < samples; ++i) pcm[i] = int16_t((int32_t(pcm[2 * i]) + pcm[2 * i + 1]) / 2);
-            const size_t n = rs.process(pcm, samples, unsigned(info.hz), outRate, out, OUT_MAX);
+            const bool stereo = info.channels == 2;
+            int16_t* left = ch;
+            int16_t* right = ch + CH_MAX;
+            for (int i = 0; i < samples; ++i) {
+                left[i] = stereo ? pcm[2 * i] : pcm[i];
+                right[i] = stereo ? pcm[2 * i + 1] : pcm[i];
+            }
+            // Both resamplers get the same input lengths, so they stay in step.
+            int16_t* outLeft = out;
+            int16_t* outRight = out + OUT_MAX;
+            int16_t* frameOut = out + 2 * OUT_MAX;
+            const size_t n = rs.process(left, samples, unsigned(info.hz), outRate, outLeft, OUT_MAX);
+            const size_t nr = rsRight.process(right, samples, unsigned(info.hz), outRate, outRight, OUT_MAX);
+            const size_t frames = std::min(n, nr);
+            for (size_t i = 0; i < frames; ++i) {
+                frameOut[2 * i] = outLeft[i];
+                frameOut[2 * i + 1] = outRight[i];
+            }
             const uint8_t volume = MetalioControls::instance().settings().volume;
-            if (n) MetalioAudio::stream(out, n, outRate, std::max<uint8_t>(1, volume), true);
+            if (frames) MetalioAudio::streamStereo(frameOut, frames, outRate, std::max<uint8_t>(1, volume), true);
             decoded += samples;
             vTaskDelay(1);  // leave the main loop a turn on this core
             _elapsedMs = baseMs + uint32_t(decoded * 1000 / info.hz);

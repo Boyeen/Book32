@@ -33,6 +33,9 @@ void tone(unsigned hz, uint8_t volume);
 // exactRate: play at `rate` as given, without following the buffer fill (for
 // a producer that paces itself by streamStats(), such as the music player).
 void stream(const int16_t* mono, size_t frames, unsigned rate, uint8_t volume, bool exactRate = false);
+// As stream(), for interleaved left/right frames. The earbuds get both
+// channels; the speaker gets their mix.
+void streamStereo(const int16_t* leftRight, size_t frames, unsigned rate, uint8_t volume, bool exactRate = false);
 void streamStop();            // silence at once; buffered samples are dropped
 bool streaming();
 // The output rate: 16000, the chip's clock, on the speaker and to earbuds.
