@@ -48,7 +48,9 @@ private:
     int _selected = 0, _top = 0;
 
     bool _needsRedraw = false, _panelOnly = false, _firstDraw = true;
+    static constexpr uint32_t CLOCK_EVERY_MS = 30000;
     uint32_t _lastPanelDraw = 0;
+    uint32_t _lastOutputCheck = 0;
     String _lastOutput;
     int _lastVolume = -1;
     uint32_t _drawnRevision = 0;

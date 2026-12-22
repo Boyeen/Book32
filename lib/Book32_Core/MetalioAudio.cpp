@@ -505,6 +505,19 @@ void chipTask(void*) {
             if (ok && earbuds && address.length()) connectTo(address, name);
             else setStatus(ok ? "Speaker" : "Audio chip not answering");
         }
+        // A scan left the chip transmitting and it linked to earbuds by itself
+        // (it reconnects ones it knows, even mid-scan): adopt them, as if
+        // picked, rather than dropping them when the pick time runs out.
+        if (s_transmitUntil && !s_earbuds && s_linkUp && !s_scanning) {
+            lockStrings();
+            String n = s_reconnectName, a;
+            for (const auto& d : s_devices) if (n.length() && d.name == n) a = d.address;
+            if (!a.length() && n == s_savedName) a = s_savedAddress;
+            unlockStrings();
+            s_transmitUntil = 0;
+            Serial.printf("Metalio audio chip: linked to %s by itself; using it\n", n.length() ? n.c_str() : "earbuds");
+            if (connectTo(a, n) && a.length()) saveEarbuds(a, n);
+        }
         // A scan left the chip transmitting; nothing was picked: speaker again.
         if (s_transmitUntil && int32_t(millis() - s_transmitUntil) >= 0) {
             s_transmitUntil = 0;

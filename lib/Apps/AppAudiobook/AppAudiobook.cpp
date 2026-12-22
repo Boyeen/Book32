@@ -205,14 +205,18 @@ void AppAudiobook::update() {
         _needsRedraw = true;
         _panelOnly = false;
     }
-    if (now - _lastPanelDraw > 1000) {
+    // The output (speaker or earbuds) is checked every second; the clock is
+    // redrawn every CLOCK_EVERY_MS only, as each e-ink update costs ~340 ms
+    // and battery. Seeking, pausing and part changes redraw at once.
+    if (now - _lastOutputCheck > 1000) {
+        _lastOutputCheck = now;
         const String out = outputLabel();
         if (out != _lastOutput) { _lastOutput = out; _needsRedraw = true; _panelOnly = false; }
-        else if (((player().playing() && !player().paused()) || player().sleepMinutes()) && !_needsRedraw) {
-            _needsRedraw = true;
-            _panelOnly = true;  // the clock
-        }
-        _lastPanelDraw = now;
+    }
+    if (now - _lastPanelDraw >= CLOCK_EVERY_MS && !_needsRedraw &&
+        ((player().playing() && !player().paused()) || player().sleepMinutes())) {
+        _needsRedraw = true;
+        _panelOnly = true;  // the clock
     }
 }
 
