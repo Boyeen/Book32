@@ -44,11 +44,15 @@ struct BuiltIn {
     const GFXfont* bold;
 };
 
-// Point sizes rendered at 141 dpi: 9 pt = 18 px, 12 = 24, 18 = 35, 24 = 47.
+// Point sizes rendered at 141 dpi: 9 pt = 18 px, 12 = 24, 18 = 35, 24 = 47,
+// plus 28, 31 and 40 px in between (built where any-size text is off).
 const BuiltIn OPEN_SANS[] = {
     {18, &OpenSansRegular9pt8b, &OpenSansBold9pt8b},
     {24, &OpenSansRegular12pt8b, &OpenSansBold12pt8b},
+    {28, &OpenSansRegular28px8b, &OpenSansBold28px8b},
+    {31, &OpenSansRegular31px8b, &OpenSansBold31px8b},
     {35, &OpenSansRegular18pt8b, &OpenSansBold18pt8b},
+    {40, &OpenSansRegular40px8b, &OpenSansBold40px8b},
     {47, &OpenSansRegular24pt8b, &OpenSansBold24pt8b},
 };
 // FreeSans has no 24 pt regular in the firmware: body text stops at 18 pt.
@@ -58,11 +62,14 @@ const BuiltIn FREE_SANS[] = {
     {35, &FreeSans18pt7b, &FreeSansBold18pt7b},
     {47, &FreeSans18pt7b, &FreeSansBold24pt7b},
 };
-const int BUILT_IN_COUNT = 4;
+const int OPEN_SANS_COUNT = sizeof(OPEN_SANS) / sizeof(OPEN_SANS[0]);
+const int FREE_SANS_COUNT = sizeof(FREE_SANS) / sizeof(FREE_SANS[0]);
+
+int countOf(const BuiltIn* table) { return table == OPEN_SANS ? OPEN_SANS_COUNT : FREE_SANS_COUNT; }
 
 const BuiltIn& nearestBuiltIn(const BuiltIn* table, int px, bool bold) {
     // Regular FreeSans tops out at the third entry.
-    const int count = (table == FREE_SANS && !bold) ? 3 : BUILT_IN_COUNT;
+    const int count = (table == FREE_SANS && !bold) ? 3 : countOf(table);
     int best = 0;
     for (int i = 1; i < count; i++) {
         if (abs(table[i].px - px) < abs(table[best].px - px)) best = i;
@@ -71,7 +78,7 @@ const BuiltIn& nearestBuiltIn(const BuiltIn* table, int px, bool bold) {
 }
 
 const GFXfont* builtInExact(const BuiltIn* table, int px, bool bold) {
-    for (int i = 0; i < BUILT_IN_COUNT; i++) {
+    for (int i = 0; i < countOf(table); i++) {
         if (table[i].px == px) return bold ? table[i].bold : table[i].regular;
     }
     return nullptr;
@@ -334,6 +341,7 @@ const GFXfont* get(bool openSans, bool bold, int px) {
 
 bool exactSize(bool openSans, int px) {
     if (px == 18 || px == 24 || px == 35) return true;
+    if (openSans && (px == 28 || px == 31 || px == 40 || px == 47)) return true;
 #if BOOK32_READER_TTF
     return openSans;
 #else

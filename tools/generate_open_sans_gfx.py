@@ -14,6 +14,8 @@ LAST_CHAR = 0xFF
 # Fonts are indexed by Windows-1252 byte so Adafruit GFX's 8-bit write() can
 # reach Latin-1 letters (umlauts, accents) and the 0x80-0x9F typographic
 # punctuation. Undefined slots, controls and the soft hyphen stay blank.
+# Extra sizes for the reader, in pixels.
+EXTRA_PIXEL_SIZES = (28, 31, 40)
 BLANK_CODES = {0x7F, 0x81, 0x8D, 0x8F, 0x90, 0x9D, 0xAD}
 
 
@@ -38,8 +40,7 @@ def pack_bitmap(image: Image.Image) -> list[int]:
     return packed
 
 
-def convert_font(ttf_path: Path, name: str, point_size: int) -> str:
-    pixel_size = round(point_size * DPI / 72)
+def convert_font(ttf_path: Path, name: str, pixel_size: int) -> str:
     font = ImageFont.truetype(str(ttf_path), pixel_size)
     ascent, descent = font.getmetrics()
     bitmap = []
@@ -117,7 +118,12 @@ def main() -> None:
     ):
         for point_size in (9, 12, 18, 24):
             name = f"OpenSans{weight}{point_size}pt8b"
-            fonts.append(convert_font(FONT_DIR / filename, name, point_size))
+            pixel_size = round(point_size * DPI / 72)
+            fonts.append(convert_font(FONT_DIR / filename, name, pixel_size))
+        # In-between reader sizes, given in pixels (24 and 35 px are 12 and 18 pt).
+        for pixel_size in EXTRA_PIXEL_SIZES:
+            name = f"OpenSans{weight}{pixel_size}px8b"
+            fonts.append(convert_font(FONT_DIR / filename, name, pixel_size))
 
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(

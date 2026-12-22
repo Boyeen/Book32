@@ -2336,7 +2336,10 @@ void AppReader::drawMenu() {
             display.setFont(NULL);
         }
 
-        fonts.drawText(display, exact ? "Font" : "Font (FreeSans: 18, 24 or 35 px)", layout.margin,
+        const char* familyLabel = exact ? "Font"
+                                  : (_useOpenSans ? "Font (Open Sans: 18 24 28 31 35 40 47)"
+                                                  : "Font (FreeSans: 18, 24 or 35 px)");
+        fonts.drawText(display, familyLabel, layout.margin,
                        layout.familyLabelY, FONT_SIZE_BODY);
         drawMenuButton(display, layout.family[0], "Open Sans", _useOpenSans);
         drawMenuButton(display, layout.family[1], "FreeSans", !_useOpenSans);
