@@ -253,6 +253,52 @@ static String titleFromFilename(String name) {
     return name;
 }
 
+// A book file found on the card: its path from the card's root, no leading slash.
+struct FoundBook {
+    String path;
+    uint32_t size;
+    uint32_t modified;
+};
+
+// Folders the library does not search: hidden and system ones, and the audio
+// apps' folders (thousands of MP3s, no books).
+static bool skipBookFolder(const String& name) {
+    String lower = name;
+    lower.toLowerCase();
+    return lower.startsWith(".") || lower == "system volume information" || lower == "lost.dir" ||
+           lower == "android" || lower == "audiobooks" || lower == "music" || lower == "dcim";
+}
+
+// Collects .epub (and page) books in `dir` and its sub-folders, so books stay
+// where other firmware put them (the Metalio's keeps them under /metalio/e-ink).
+static void findBooks(const String& dir, int depth, std::vector<FoundBook>& found) {
+    static constexpr int MAX_DEPTH = 4;
+    static constexpr size_t MAX_BOOKS = 2000;
+    std::vector<String> folders;  // searched once this one is closed: few files may be open
+    File folder = EbookFS.open(dir.length() ? dir : String("/"));
+    if (!folder || !folder.isDirectory()) return;
+    for (File file = folder.openNextFile(); file && found.size() < MAX_BOOKS; file = folder.openNextFile()) {
+        const String name = normalizedBookName(file.name());
+        const String path = dir.length() > 1 ? dir.substring(1) + "/" + name : name;
+        if (file.isDirectory()) {
+            if (depth < MAX_DEPTH && !skipBookFolder(name)) folders.push_back("/" + path);
+            file.close();
+            continue;
+        }
+        String lower = name;
+        lower.toLowerCase();
+        bool pageBook = false;
+#if BOOK32_HAS_PAGE_BOOKS
+        pageBook = PageBook::isPageBookName(name);
+#endif
+        if (!lower.startsWith(".") && (lower.endsWith(".epub") || pageBook))
+            found.push_back({path, static_cast<uint32_t>(file.size()), static_cast<uint32_t>(file.getLastWrite())});
+        file.close();
+    }
+    folder.close();
+    for (const String& sub : folders) findBooks(sub, depth + 1, found);
+}
+
 static void loadBookMetadata(std::map<String, String>& metadata) {
     metadata.clear();
 
@@ -548,22 +594,21 @@ void AppReader::scanBooks() {
     loadBookMetadata(metadata);
     bool metadataChanged = false;
 
-    File root = EbookFS.open("/");
-    if(!root || !root.isDirectory()) return;
-    File file = root.openNextFile();
-    while(file){
-        String fileName = normalizedBookName(file.name());
-        String fileNameLower = fileName;
-        fileNameLower.toLowerCase();
+    std::vector<FoundBook> found;
+    findBooks("", 0, found);
+    for (const FoundBook& book : found) {
+        // fileName: the path from the card's root (just the name for books at
+        // the top, as before, so their saved titles still match).
+        const String& fileName = book.path;
         bool pageBook = false;
 #if BOOK32_HAS_PAGE_BOOKS
-        pageBook = PageBook::isPageBookName(fileName);
+        pageBook = PageBook::isPageBookName(normalizedBookName(fileName));
 #endif
-        if(fileNameLower.endsWith(".epub") || pageBook) {
+        {
             BookEntry entry;
             entry.path = "/" + fileName;
-            entry.size = static_cast<uint32_t>(file.size());
-            entry.modified = static_cast<uint32_t>(file.getLastWrite());
+            entry.size = book.size;
+            entry.modified = book.modified;
             for (const BookEntry& previous : previousBooks) {
                 if (previous.path == entry.path && previous.size == entry.size &&
                     previous.modified == entry.modified) {
@@ -588,13 +633,10 @@ void AppReader::scanBooks() {
                     metadataChanged = true;
                 }
             }
-            entry.title = titleFromFilename(displayTitle.length() > 0 ? displayTitle : fileName);
+            entry.title = titleFromFilename(displayTitle.length() > 0 ? displayTitle : normalizedBookName(fileName));
             _books.push_back(entry);
         }
-        file.close();
-        file = root.openNextFile();
     }
-    root.close();
     if (lastItem() < 0) {
         // With nothing to open, make the center button's only useful action Back.
         _selectedBookIndex = _home ? 0 : -1;
@@ -2316,7 +2358,8 @@ static const char* CHAPTER_CACHE_DIR = "/.chapters";
 static const size_t MAX_LISTED_CHAPTERS = 500;
 
 static bool validEpubName(const String& filename) {
-    return filename.length() > 5 && filename.endsWith(".epub") && filename.indexOf('/') < 0 &&
+    // Books may be in sub-folders ("metalio/e-ink/books/x.epub"), never above the card's root.
+    return filename.length() > 5 && filename.endsWith(".epub") && !filename.startsWith("/") &&
            filename.indexOf('\\') < 0 && filename.indexOf("..") < 0;
 }
 
