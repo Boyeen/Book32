@@ -48,6 +48,7 @@ bool device(size_t index, String& address, String& name, bool& audio);
 void connect(const String& address, const String& name);
 bool reconnect();
 void disconnect();
+void disconnectForSleep(uint32_t waitMs = 1500);  // and wait for it (before sleep)
 void forget();                // disconnect and drop the remembered earbuds
 bool hasEarbuds();
 String earbudsAddress();

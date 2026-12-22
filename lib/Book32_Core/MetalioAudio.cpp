@@ -727,6 +727,7 @@ void rememberOutputForSleep() {
     const bool earbuds = S31Bluetooth::connected() || state == S31Bluetooth::CONNECTING;
     saveEarbudsInUse(earbuds);
     Serial.printf("Metalio audio: sleeping with sound on the %s\n", earbuds ? "earbuds" : "speaker");
+    S31Bluetooth::disconnectForSleep();
 }
 // Earbuds: the S31's own Bluetooth (S31Bluetooth). The chip only drives the speaker.
 bool scanning() { return S31Bluetooth::scanning(); }
@@ -794,6 +795,7 @@ void printDiagnostics() {
     lastMs = now; lastFrames = frames;
 }
 String bluetoothStatus() {
+    if (S31Bluetooth::state() == S31Bluetooth::READY && deviceCount()) return "Tap your earbuds below to connect";
     if (S31Bluetooth::started()) return S31Bluetooth::status();
     if (S31Bluetooth::hasEarbuds()) return S31Bluetooth::earbudsName() + " not connected";
     lockStrings();

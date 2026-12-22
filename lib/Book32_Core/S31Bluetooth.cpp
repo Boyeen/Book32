@@ -7,6 +7,7 @@
 #include <esp_heap_caps.h>
 #include <freertos/semphr.h>
 #include "BatteryMgr.h"
+#include <WiFi.h>
 #include "esp_bt.h"
 #include "esp_bt_main.h"
 #include "esp_bt_device.h"
@@ -419,6 +420,17 @@ void disconnect() {
     esp_a2d_source_disconnect(s_peer);
 }
 
+void disconnectForSleep(uint32_t waitMs) {
+    if (!connected() && s_state != CONNECTING) return;
+    const uint32_t start = millis();
+    disconnect();
+    // The earbuds hear the link close (rather than lose it), so they are
+    // free at once and come back quickly when the device wakes.
+    while ((connected() || s_state == CONNECTING) && millis() - start < waitMs) delay(20);
+    Serial.printf("S31 Bluetooth: %s for sleep after %u ms\n", connected() ? "still connected" : "disconnected",
+                  unsigned(millis() - start));
+}
+
 void forget() {
     disconnect();
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
@@ -482,6 +494,24 @@ void update() {
             connectingSince = 0;
         }
     } else connectingSince = 0;
+    // While earbuds play, no background Wi-Fi reconnects: each scans every
+    // channel, and the shared radio then starves the stream for a second or
+    // more (a gap heard in testing). Checked once per session, so a network
+    // picked on the Wi-Fi page meanwhile is left alone; restored afterwards.
+    static bool wifiChecked = false, wifiParked = false;
+    if (s_state.load() == STREAMING) {
+        if (!wifiChecked) {
+            wifiChecked = true;
+            if ((WiFi.getMode() & WIFI_MODE_STA) && WiFi.status() != WL_CONNECTED && WiFi.getAutoReconnect()) {
+                WiFi.setAutoReconnect(false);
+                wifiParked = true;
+                Serial.println("S31 Bluetooth: Wi-Fi reconnects paused while the earbuds play");
+            }
+        }
+    } else if (wifiChecked) {
+        wifiChecked = false;
+        if (wifiParked) { WiFi.setAutoReconnect(true); wifiParked = false; }
+    }
     static bool holding = false;
     const State s = s_state.load();
     const bool want = s == SCANNING || s == CONNECTING || s == CONNECTED || s == STREAMING;

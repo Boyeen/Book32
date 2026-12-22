@@ -1144,7 +1144,7 @@ void AppWifi::drawMetalioAudio() {
         int row = 0;
         drawSettingCard(d, font, SETTINGS_TOP + SETTINGS_ROW_HEIGHT * row++, "Find earbuds or speaker",
                         MetalioAudio::scanning() ? "Searching... put them in pairing mode"
-                                                 : "Tap to search (about 10 seconds)", false);
+                                                 : "Tap to search (about 13 seconds)", false);
         drawSettingCard(d, font, SETTINGS_TOP + SETTINGS_ROW_HEIGHT * row++,
                         remembered ? MetalioAudio::earbudsName().c_str() : "No earbuds paired",
                         connected ? "Connected - sound plays here"
@@ -1168,7 +1168,7 @@ void AppWifi::openBluetooth() {
 }
 
 // One place for both kinds of Bluetooth device: the gamepad (the ESP32's own
-// Bluetooth LE) and earbuds or a speaker (the audio chip's Bluetooth).
+// Bluetooth LE) and earbuds or a speaker (the ESP32-S31's own classic Bluetooth).
 void AppWifi::drawBluetooth() {
     auto& d = DisplayMgr::getInstance().getDisplay();
     auto& font = FontMgr::getInstance();
