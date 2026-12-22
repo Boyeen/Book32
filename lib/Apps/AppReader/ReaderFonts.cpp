@@ -13,6 +13,9 @@
 #ifndef BOOK32_READER_TTF
 #define BOOK32_READER_TTF 0
 #endif
+#ifndef BOOK32_READER_TTF_SD
+#define BOOK32_READER_TTF_SD 0
+#endif
 
 #if BOOK32_READER_TTF
 #include <esp_heap_caps.h>
@@ -23,6 +26,10 @@
 #include FT_FREETYPE_H
 #include FT_MODULE_H
 
+#if BOOK32_READER_TTF_SD
+#include <vector>
+#include "Book32FS.h"
+#else
 // The bundled TTFs (fonts/OpenSansTtf.S).
 extern "C" {
 extern const uint8_t reader_ttf_open_sans_regular[];
@@ -30,6 +37,7 @@ extern const uint8_t reader_ttf_open_sans_regular_end[];
 extern const uint8_t reader_ttf_open_sans_bold[];
 extern const uint8_t reader_ttf_open_sans_bold_end[];
 }
+#endif
 #endif
 
 namespace ReaderFonts {
@@ -139,6 +147,79 @@ void* ftRealloc(FT_Memory, long, long newSize, void* block) {
     return moved ? moved : realloc(block, static_cast<size_t>(newSize));
 }
 
+#if BOOK32_READER_TTF_SD
+// The TTFs come from a "fonts" (or "fonts.ttf") folder on the MicroSD card (the first one found,
+// up to 4 levels down), read once into PSRAM. Tried once per boot: without
+// them the reader uses the built-in sizes.
+const char* const TTF_NAMES[2] = {"OpenSans-Regular.ttf", "OpenSans-Bold.ttf"};
+struct TtfData {
+    bool tried = false;
+    uint8_t* data = nullptr;
+    size_t size = 0;
+};
+TtfData s_ttf[2];
+String s_fontDir;
+bool s_fontDirSearched = false;
+
+String findFontDir() {
+    if (s_fontDirSearched) return s_fontDir;
+    s_fontDirSearched = true;
+    std::vector<String> level{"/"};
+    for (int depth = 0; depth < 4 && !level.empty(); ++depth) {
+        std::vector<String> next;
+        for (const String& path : level) {
+            File dir = EbookFS.open(path);
+            if (!dir || !dir.isDirectory()) continue;
+            int seen = 0;
+            for (File f = dir.openNextFile(); f && seen < 200; f = dir.openNextFile(), ++seen) {
+                if (!f.isDirectory()) continue;
+                String name = f.name();
+                name = name.substring(name.lastIndexOf('/') + 1);
+                if (name.startsWith(".") || name == "System Volume Information" || name == "LOST.DIR") continue;
+                const String child = path == "/" ? "/" + name : path + "/" + name;
+                if (name.equalsIgnoreCase("fonts") || name.equalsIgnoreCase("fonts.ttf")) {
+                    dir.close();
+                    Serial.printf("ReaderFonts: fonts folder %s\n", child.c_str());
+                    return s_fontDir = child;
+                }
+                next.push_back(child);
+            }
+            dir.close();
+        }
+        level.swap(next);
+    }
+    Serial.println("ReaderFonts: no fonts folder on the card; built-in sizes only");
+    return s_fontDir;
+}
+
+// Reads one TTF into PSRAM, on the caller's task (not the font build task).
+const TtfData& loadTtf(bool bold) {
+    TtfData& ttf = s_ttf[bold ? 1 : 0];
+    if (ttf.tried) return ttf;
+    ttf.tried = true;
+    const String dir = findFontDir();
+    if (!dir.length()) return ttf;
+    const String path = dir + "/" + TTF_NAMES[bold ? 1 : 0];
+    File file = EbookFS.open(path, "r");
+    if (!file || file.isDirectory()) {
+        Serial.printf("ReaderFonts: %s not found\n", path.c_str());
+        return ttf;
+    }
+    const size_t size = file.size();
+    uint8_t* data = size ? static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
+    if (data && file.read(data, size) == size) {
+        ttf.data = data;
+        ttf.size = size;
+        Serial.printf("ReaderFonts: loaded %s (%u bytes)\n", path.c_str(), static_cast<unsigned>(size));
+    } else {
+        free(data);
+        Serial.printf("ReaderFonts: could not read %s\n", path.c_str());
+    }
+    file.close();
+    return ttf;
+}
+#endif
+
 void freeCached(Cached* entry) {
     if (!entry) return;
     free(entry->bitmap);
@@ -149,8 +230,15 @@ void freeCached(Cached* entry) {
 // Rasterizes one face at `px` into GFXfont tables. Runs on its own task: the
 // TrueType interpreter wants more stack than the Arduino loop has to spare.
 Cached* rasterize(bool bold, int px) {
+#if BOOK32_READER_TTF_SD
+    const TtfData& ttf = s_ttf[bold ? 1 : 0];  // loaded by runtimeFont()
+    if (!ttf.data) return nullptr;
+    const uint8_t* data = ttf.data;
+    const uint8_t* end = ttf.data + ttf.size;
+#else
     const uint8_t* data = bold ? reader_ttf_open_sans_bold : reader_ttf_open_sans_regular;
     const uint8_t* end = bold ? reader_ttf_open_sans_bold_end : reader_ttf_open_sans_regular_end;
+#endif
 
     FT_MemoryRec_ memory = {nullptr, ftAlloc, ftFree, ftRealloc};
     FT_Library library = nullptr;
@@ -309,6 +397,9 @@ const GFXfont* runtimeFont(bool bold, int px) {
         if (!s_cache[oldest] || entry->lastUsed < s_cache[oldest]->lastUsed) oldest = static_cast<int>(i);
     }
 
+#if BOOK32_READER_TTF_SD
+    if (!loadTtf(bold).data) return nullptr;
+#endif
     Cached* built = build(bold, px);
     if (!built) return nullptr;
     built->lastUsed = ++s_useCounter;
@@ -342,7 +433,10 @@ const GFXfont* get(bool openSans, bool bold, int px) {
 bool exactSize(bool openSans, int px) {
     if (px == 18 || px == 24 || px == 35) return true;
     if (openSans && (px == 28 || px == 31 || px == 40 || px == 47)) return true;
-#if BOOK32_READER_TTF
+#if BOOK32_READER_TTF && BOOK32_READER_TTF_SD
+    // Any size once the card's Open Sans Regular is there (checked on first use).
+    return openSans && loadTtf(false).data;
+#elif BOOK32_READER_TTF
     return openSans;
 #else
     (void)openSans;

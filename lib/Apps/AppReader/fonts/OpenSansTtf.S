@@ -2,7 +2,9 @@
 // Open Sans is licensed under the SIL Open Font License 1.1.
 // Paths are relative to the project directory, where PlatformIO runs the
 // assembler.
-#if BOOK32_READER_TTF
+// Boards that read the TTFs from the MicroSD card (BOOK32_READER_TTF_SD) leave
+// them out of the firmware.
+#if BOOK32_READER_TTF && !BOOK32_READER_TTF_SD
 
     .section .rodata.reader_ttf, "a"
 

@@ -204,8 +204,9 @@
 #define BOOK32_HAS_GAMEPAD 1
 #endif
 
-// Inkade (Game Boy / NES) runs on the touch boards.
-#if defined(BOARD_LILYGO_T5S3_PRO) || defined(BOARD_SEEED_STICKY) || defined(BOARD_METALIO_EINK4_PLUS)
+// Inkade (Game Boy / NES) runs on the touch boards. Left out of the Metalio
+// build: its flash goes to the reader's any-size fonts.
+#if defined(BOARD_LILYGO_T5S3_PRO) || defined(BOARD_SEEED_STICKY)
 #define BOOK32_HAS_INKBOY 1
 #else
 #define BOOK32_HAS_INKBOY 0
