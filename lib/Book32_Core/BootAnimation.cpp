@@ -104,6 +104,7 @@ TaskHandle_t composer = nullptr, scanner = nullptr;
 std::atomic<uint8_t> progressTarget{0};
 std::atomic<bool> finishing{false};
 std::atomic<bool> composerDone{false}, scannerDone{false};
+std::atomic<bool> scanStopped{false};  // the scan loop ended (finished or failed)
 Rect drawn;  // everything drawn into the frame since it was cleared (canvas)
 
 uint8_t* allocPicture(size_t bytes, size_t* rounded = nullptr) {
@@ -547,7 +548,13 @@ void composeTask(void*) {
     Rect last;               // drawn into the frame last time
     int8_t index;
     for (;;) {
-        if (xQueueReceive(free_, &index, pdMS_TO_TICKS(5000)) != pdTRUE) break;  // the scan stopped
+        // Wait for a free buffer; stop at once if the scan has stopped (a
+        // failed scan hands out no more), or after 5 s without one.
+        bool got = false;
+        for (int waited = 0; waited < 5000 && !got && !scanStopped.load(); waited += 20) {
+            got = xQueueReceive(free_, &index, pdMS_TO_TICKS(20)) == pdTRUE;
+        }
+        if (!got) break;
         const float t = float(millis() - started);
         const uint32_t c0 = micros();
         fillCanvas(last, 255);  // back to paper
@@ -598,6 +605,8 @@ void scanTask(void*) {
         xQueueSend(free_, &index, 0);
     }
     // A failed scan: the composer finds no free buffer and stops; wait for it.
+    if (!ok) Serial.println("BootAnimation: the panel scan failed; plain start");
+    scanStopped.store(true);
     while (!composerDone.load()) {
         if (xQueueReceive(ready, &index, pdMS_TO_TICKS(50)) == pdTRUE && index < 0) continue;
     }
@@ -651,6 +660,7 @@ bool start() {
     finishing.store(false);
     composerDone.store(false);
     scannerDone.store(false);
+    scanStopped.store(false);
     stats = Stats();
     shownProgress = lastT = 0;
     if (xTaskCreatePinnedToCore(composeTask, "BootAnimDraw", 6144, nullptr, 1, &composer, 1) != pdPASS) {

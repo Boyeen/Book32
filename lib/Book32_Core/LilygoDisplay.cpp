@@ -325,8 +325,10 @@ void LilygoDisplay::clearScreen(uint8_t value) {
 }
 
 void LilygoDisplay::setGameMode(bool active, bool countAsPlay) {
-#if !BOOK32_HAS_INKBOY
-    _gaming = false;  // no Inkade video on this board
+#if !BOOK32_HAS_INKBOY && !(defined(BOARD_METALIO_EINK4_PLUS) && INKADE_VIDEO_SCAN)
+    // No Inkade video on this board. (The Metalio keeps the video scan without
+    // Inkade: the boot animation streams through it.)
+    _gaming = false;
     (void)active;
     (void)countAsPlay;
     return;
@@ -346,7 +348,7 @@ void LilygoDisplay::setGameMode(bool active, bool countAsPlay) {
         _panel.setVideoScanTail(false);
 #endif
     }
-#if BOOK32_HAS_INKBOY
+#if BOOK32_HAS_INKBOY || (defined(BOARD_METALIO_EINK4_PLUS) && INKADE_VIDEO_SCAN)
     _gaming = active;
 #endif
     // Start with normal-strength drive. One pass can leave changed pixels gray
