@@ -39,6 +39,7 @@
 #include "../Apps/AppAudiobook/AppAudiobook.h"
 #include "../Apps/AppAudiobook/AudiobookPlayer.h"
 #include "MetalioAudio.h"
+#include "S31Bluetooth.h"
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include "../Apps/AppUsbDrive/AppUsbDrive.h"
 #include "MetalioUsbDrive.h"
@@ -421,6 +422,9 @@ void loop() {
     stage("app draw");
 #if BOOK32_HAS_MUSIC
     AudiobookPlayer::instance().update();  // plays on whichever app is open
+#if defined(BOARD_METALIO_EINK4_PLUS)
+    S31Bluetooth::update();  // full CPU speed while earbuds are in use
+#endif
     stage("audiobook");
 #endif
     WebMgr::getInstance().update();

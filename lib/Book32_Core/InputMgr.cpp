@@ -23,6 +23,9 @@ extern "C" void metalio_expander_unlock(void);
 #endif
 #include "AppMgr.h"
 #include "GamepadMgr.h"
+#if defined(BOARD_METALIO_EINK4_PLUS)
+#include "S31Bluetooth.h"
+#endif
 
 #if defined(BOARD_SEEED_STICKY)
 InputMgr::InputMgr() : btn(PIN_BUTTON, true, true),
@@ -286,6 +289,34 @@ void InputMgr::pollSerialCommands() {
             else if (!strcmp(what, "off")) MetalioAudio::testSpeaker();
             else if (!strcmp(what, "forget")) MetalioAudio::forgetEarbuds();
             Serial.printf("Serial: %s (%s)\n", line, MetalioAudio::bluetoothStatus().c_str());
+        }
+        else if (!strncmp(line, "s31 ", 4)) {
+            // The S31's own Bluetooth (S31Bluetooth): "s31 start | scan | list |
+            // connect <n | address> | on | off | forget | tone on|off | status"
+            const char* what = line + 4;
+            if (!strcmp(what, "start")) S31Bluetooth::start();
+            else if (!strcmp(what, "scan")) S31Bluetooth::scan();
+            else if (!strcmp(what, "list")) {
+                String address, name;
+                bool audio;
+                for (size_t i = 0; S31Bluetooth::device(i, address, name, audio); ++i)
+                    Serial.printf("S31 Bluetooth: %u: %s %s%s\n", unsigned(i + 1), address.c_str(), name.c_str(),
+                                  audio ? " [audio]" : "");
+            }
+            else if (!strncmp(what, "connect ", 8)) {
+                String address = what + 8, name;
+                bool audio;
+                const int n = address.toInt();
+                if (n > 0 && address.indexOf(':') < 0 && !S31Bluetooth::device(size_t(n - 1), address, name, audio))
+                    address = "";
+                if (address.length()) S31Bluetooth::connect(address, name);
+            }
+            else if (!strcmp(what, "on")) S31Bluetooth::reconnect();
+            else if (!strcmp(what, "off")) S31Bluetooth::disconnect();
+            else if (!strcmp(what, "forget")) S31Bluetooth::forget();
+            else if (!strcmp(what, "tone on")) S31Bluetooth::setTestTone(true);
+            else if (!strcmp(what, "tone off")) S31Bluetooth::setTestTone(false);
+            S31Bluetooth::printStatus();
         }
         else if (!strncmp(line, "tone ", 5)) {
             // A plain square-wave beep at the system volume ("tone 0" stops it).
