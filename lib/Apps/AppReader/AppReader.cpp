@@ -929,7 +929,7 @@ void AppReader::handleInput(InputAction action) {
             } else if (book == -1) {
                 pressLibraryButton(actionOfItem(_selectedBookIndex));
             } else if (book >= 0 && book < static_cast<int>(_books.size())) {
-                openBook(_books[book].path.c_str());
+                if (!openBook(_books[book].path.c_str())) showOpenFailure(_books[book].title);
             }
         }
     } else if (_state == VIEW_READING) {
@@ -1031,7 +1031,7 @@ void AppReader::handleTouch(uint16_t x, uint16_t y) {
     _selectedBookIndex = item;
     if (book < 0) { pressLibraryButton(actionOfItem(item)); return; }
     SoundMgr::getInstance().beep();
-    openBook(_books[book].path);
+    if (!openBook(_books[book].path)) showOpenFailure(_books[book].title);
 }
 
 int AppReader::libraryPages() const {
@@ -1185,6 +1185,18 @@ bool AppReader::openBook(const String& path, bool restoreProgress) {
     saveReadingProgress(true);
     _needsRedraw = true;
     return true;
+}
+
+// The book did not open: say so for a moment, then back to the library
+// (the loading screen would otherwise stay up, as if the reader hung).
+void AppReader::showOpenFailure(const String& title) {
+    preferPsramWhileReading(false);
+    _state = VIEW_LIBRARY;
+    drawLoadingScreen("Couldn't open this book", title.c_str(), 0, false);
+    delay(2500);
+    _libraryFirstDraw = true;
+    _librarySelectionOnlyRedraw = false;
+    _needsRedraw = true;
 }
 
 bool AppReader::openSavedProgress() {

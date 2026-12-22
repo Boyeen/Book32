@@ -72,6 +72,7 @@ private:
     bool _resumeSavedBookOnStart;
     int _previousBookIndex;
     void scanBooks();
+    void showOpenFailure(const String& title);
     void drawLibrary();
     void drawLoadingScreen(const char* title, const char* status, uint8_t progress, bool fullRefresh);
     // A book without a cover picture: a cloth binding with its title.

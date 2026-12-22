@@ -760,9 +760,22 @@ bool EpubLoader::open(const char* path, bool buildReadingIndex) {
     epubPath = String(path);
     coverHref = "";
     hiddenCssClasses.clear();
-    if (zip->openZIP(path, myOpen, myClose, myRead, mySeek) != ZIP_SUCCESS) return false;
-    if (!parseContainer()) { close(); return false; }
-    if (!parseOpf(buildReadingIndex)) { close(); return false; }
+    // Each failure is logged: the library only shows that the book did not open.
+    if (zip->openZIP(path, myOpen, myClose, myRead, mySeek) != ZIP_SUCCESS) {
+        Serial.printf("EPUB %s: not a readable ZIP file\n", path);
+        return false;
+    }
+    if (!parseContainer()) {
+        Serial.printf("EPUB %s: no META-INF/container.xml or no rootfile in it\n", path);
+        close();
+        return false;
+    }
+    if (!parseOpf(buildReadingIndex)) {
+        Serial.printf("EPUB %s: package file %s unreadable or has no manifest/spine\n", path, opfPath.c_str());
+        close();
+        return false;
+    }
+    Serial.printf("EPUB %s: %u spine items, %u TOC entries\n", path, unsigned(spine.size()), unsigned(toc.size()));
     return true;
 }
 
@@ -909,6 +922,11 @@ bool EpubLoader::parseContainer() {
 bool EpubLoader::parseOpf(bool buildReadingIndex) {
     String xml = readFileFromZip(opfPath.c_str());
     if(xml.length() == 0) return false;
+    // Some EPUB 3 tools prefix every package tag ("<opf:manifest>",
+    // "<opf:spine>", "<opf:itemref>"; seen in BDeBooks.com books). The parsing
+    // below looks for plain tags, so drop the prefix.
+    xml.replace("<opf:", "<");
+    xml.replace("</opf:", "</");
     bookTitle = extractMetadata(xml, "dc:title");
     if(bookTitle.length() == 0) bookTitle = extractMetadata(xml, "title");
 
