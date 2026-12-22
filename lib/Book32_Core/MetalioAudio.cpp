@@ -27,6 +27,8 @@ constexpr int CLICK_SAMPLES = SAMPLE_RATE * (CLICK_LEAD_MS + CLICK_MS) / 1000;
 
 std::atomic<bool> s_ready{false};
 std::atomic<bool> s_started{false};
+std::atomic<bool> s_chipSettled{false};  // the chip's start-up finished (ready or not)
+std::atomic<bool> s_connecting{false};   // connectTo() is running
 i2s_chan_handle_t s_tx = nullptr;
 int32_t* s_click = nullptr;  // stereo frames at full volume
 uint8_t s_clickVolume = 255;          // what s_scaled holds (the sound task's)
@@ -370,6 +372,10 @@ bool linkTo(const String& address, const String& name) {
 }
 
 bool connectTo(const String& address, const String& name) {
+    struct Connecting {
+        Connecting() { s_connecting = true; }
+        ~Connecting() { s_connecting = false; }
+    } connecting;
     if (s_mode != 2 && !setMode(2)) { useSpeaker("Bluetooth audio unavailable"); return false; }
     setStatus("Connecting to " + (name.length() ? name : address) + "...");
     const bool scanned = s_scanned;
@@ -388,6 +394,16 @@ bool connectTo(const String& address, const String& name) {
     }
     useSpeaker("Couldn't connect; using the speaker");
     return false;
+}
+
+// Whether sound last went to the earbuds ("used" in metalio-bt). Start-up
+// tries the remembered earbuds only then: connecting keeps the speaker off
+// for 10 s or more, which is wasted when they are not being used.
+void saveEarbudsInUse(bool used) {
+    Preferences prefs;
+    if (!prefs.begin("metalio-bt", false)) return;
+    if (prefs.getBool("used", true) != used) prefs.putBool("used", used);
+    prefs.end();
 }
 
 void saveEarbuds(const String& address, const String& name) {
@@ -450,7 +466,12 @@ void chipTask(void*) {
         }
     }
     s_ready = ok;
-    if (!ok) { setStatus("Audio chip not answering"); vTaskDelete(nullptr); return; }
+    if (!ok) {
+        s_chipSettled = true;
+        setStatus("Audio chip not answering");
+        vTaskDelete(nullptr);
+        return;
+    }
     {
         Preferences prefs;
         if (prefs.begin("metalio-bt", true)) {
@@ -463,10 +484,24 @@ void chipTask(void*) {
     }
     setStatus("Speaker");
     String address, name;
+    bool used = true;
+    {
+        Preferences prefs;
+        if (prefs.begin("metalio-bt", true)) { used = prefs.getBool("used", true); prefs.end(); }
+    }
     lockStrings();
     address = s_savedAddress; name = s_savedName;
     unlockStrings();
-    if (address.length()) connectTo(address, name);  // remembered earbuds
+    if (address.length() && !used) {
+        Serial.println("Metalio audio: the speaker was in use; not reconnecting the earbuds");
+    } else if (address.length()) {
+        s_connecting = true;  // before settled, so there is no gap between them
+        s_chipSettled = true;
+        // Remembered earbuds; if they are not there, the speaker until
+        // they are connected from Settings.
+        saveEarbudsInUse(connectTo(address, name));
+    }
+    s_chipSettled = true;
     Message m;
     for (;;) {
         if (xQueueReceive(s_requests, &m, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -488,18 +523,19 @@ void chipTask(void*) {
                 s_transmitUntil = millis() + 60000;
                 break;
             case REQ_CONNECT:
-                if (connectTo(m.address, m.name)) saveEarbuds(m.address, m.name);
+                if (connectTo(m.address, m.name)) { saveEarbuds(m.address, m.name); saveEarbudsInUse(true); }
                 break;
             case REQ_RECONNECT:
                 lockStrings();
                 address = s_savedAddress; name = s_savedName;
                 unlockStrings();
-                if (address.length() && !s_earbuds) connectTo(address, name);
+                if (address.length() && !s_earbuds && connectTo(address, name)) saveEarbudsInUse(true);
                 break;
             case REQ_RAW:  // serial "chip <command>": replies are logged by handleLine
                 send(m.name);
                 break;
             case REQ_SPEAKER:  // serial "earbuds off": the speaker, earbuds still remembered
+                saveEarbudsInUse(false);
                 useSpeaker("Speaker");
                 break;
             case REQ_FORGET:
@@ -534,7 +570,7 @@ void chipTask(void*) {
             unlockStrings();
             s_transmitUntil = 0;
             Serial.printf("Metalio audio chip: linked to %s by itself; using it\n", n.length() ? n.c_str() : "earbuds");
-            if (connectTo(a, n) && a.length()) saveEarbuds(a, n);
+            if (connectTo(a, n) && a.length()) { saveEarbuds(a, n); saveEarbudsInUse(true); }
         }
         // A scan left the chip transmitting; nothing was picked: speaker again.
         if (s_transmitUntil && int32_t(millis() - s_transmitUntil) >= 0) {
@@ -743,6 +779,14 @@ void click(uint8_t volume, uint16_t delayMs) {
     xTaskNotifyGive(s_toneTask);
 }
 bool earbudsConnected() { return s_earbuds; }
+bool settling() { return !s_chipSettled || s_connecting; }
+
+void rememberOutputForSleep() {
+    // Mid-connect counts as earbuds: they were being asked for.
+    const bool earbuds = s_earbuds.load() || s_connecting.load();
+    saveEarbudsInUse(earbuds);
+    Serial.printf("Metalio audio: sleeping with sound on the %s\n", earbuds ? "earbuds" : "speaker");
+}
 bool scanning() { return s_scanning; }
 uint32_t devicesRevision() { return s_devicesRevision; }
 bool hasEarbuds() {

@@ -372,6 +372,7 @@ void AppAudiobook::drawScreen(bool panelOnly) {
     const int w = display.width(), h = display.height();
     const int panelTop = h - panelHeight();
     const int pad = Ui::s(16);
+    // The list follows the reader's text size (pickFonts).
     const int body = s_listFont, small = s_smallFont, menu = s_listFont;
 
     AudiobookPlayer& p = player();
@@ -424,12 +425,19 @@ void AppAudiobook::drawScreen(bool panelOnly) {
             }
         }
 
-        // Now-playing panel.
+        // Now-playing panel. Its rows are at fixed heights, so its text keeps
+        // the UI's own sizes rather than following the reader's (a large
+        // reader size ran the volume into the buttons below it).
+        const int body = Ui::s(FONT_SIZE_BODY), small = Ui::s(FONT_SIZE_SMALL), menu = Ui::s(FONT_SIZE_MENU);
         display.fillRect(0, panelTop, w, Ui::s(3), GxEPD_BLACK);
-        const String title = playing ? lastPart(p.folder()) + " - " + stripMp3(playingName) : String("Nothing playing");
+        // The book's name is in the list above (and the header): just the part.
+        const String title = playing ? stripMp3(playingName) : String("Nothing playing");
         fonts.drawText(display, fitText(title, w - 2 * pad, body).c_str(), pad, panelTop + Ui::s(38), body, GxEPD_BLACK);
         String info;
-        if (playing) {
+        if (playing && p.waitingForAudio()) {
+            info = MetalioAudio::hasEarbuds() ? "Connecting to " + MetalioAudio::earbudsName() + "..."
+                                              : String("Starting the speaker...");
+        } else if (playing) {
             info = clock(p.elapsedMs());
             if (p.durationMs()) info += " / " + clock(p.durationMs());
             info += "   part " + String(p.partIndex() + 1) + " of " + String(p.partCount());

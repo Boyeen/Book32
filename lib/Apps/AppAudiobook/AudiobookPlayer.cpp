@@ -332,11 +332,30 @@ void AudiobookPlayer::setActive(bool active) {
 }
 
 void AudiobookPlayer::stopForSleep() {
+    // Wake back into Audiobooks if it was on screen, or a book was playing
+    // behind another app (the reader's own resume, when a book is open in
+    // it, comes first).
+    {
+        App* current = AppMgr::getInstance().getCurrentApp();
+        const bool onScreen = current && strcmp(current->getName(), "Audiobooks") == 0;
+        const bool listening = _playingIndex.load() >= 0 && !_paused.load();
+        Preferences prefs;
+        if (prefs.begin(PREFS, false)) { prefs.putBool("wake", onScreen || listening); prefs.end(); }
+    }
     savePosition(true);
     _stopRequest = true;
     for (int i = 0; i < 100 && _playingIndex.load() >= 0; ++i) delay(10);
     MetalioAudio::streamStop();
     setActive(false);
+}
+
+bool AudiobookPlayer::takeWakeRequest() {
+    Preferences prefs;
+    if (!prefs.begin(PREFS, false)) return false;
+    const bool wake = prefs.getBool("wake", false);
+    if (wake) prefs.putBool("wake", false);
+    prefs.end();
+    return wake;
 }
 
 // --- Main loop ----------------------------------------------------------------
@@ -345,6 +364,14 @@ void AudiobookPlayer::update() {
     if (_playingIndex.load() < 0 && !_finished.load() && !_failed.load() && !_sleepAt) return;
     const uint32_t now = millis();
     const bool listening = _playingIndex.load() >= 0 && !_paused.load();
+    const bool waiting = listening && MetalioAudio::settling();
+    if (waiting != _waitingForAudio) {
+        static uint32_t waitFrom = 0;
+        if (waiting) { waitFrom = now; Serial.println("Audiobook: waiting for the audio chip"); }
+        else Serial.printf("Audiobook: audio ready after %lu ms\n", (unsigned long)(now - waitFrom));
+        _waitingForAudio = waiting;
+        changed();
+    }
 
     if (listening && otherAppUsesAudio()) {
         _message = "paused for another app's sound";
@@ -485,6 +512,9 @@ void AudiobookPlayer::decodeLoop() {
             continue;
         }
         if (!file || _paused.load()) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+        // Just after a wake the chip is still starting or reconnecting the
+        // earbuds: sound sent now would be lost, so wait for it.
+        if (MetalioAudio::settling()) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }
 
         uint32_t underruns, dropped, buffered;
         MetalioAudio::streamStats(underruns, dropped, buffered);

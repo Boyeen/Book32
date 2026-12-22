@@ -33,11 +33,17 @@ public:
 
     void update();          // main loop, every pass
     void stopForSleep();    // the device is going to sleep: save, stop
+    // True (once) when the device slept with Audiobooks on screen or a book
+    // playing: startup then opens Audiobooks (without playing).
+    static bool takeWakeRequest();
 
     // State, for screens.
     bool hasBook() const { return _folder.length() > 0; }
     bool playing() const { return _playingIndex.load() >= 0; }  // playing or paused
     bool paused() const { return _paused.load(); }
+    // A part is chosen but waits for the audio chip (starting, or connecting
+    // to earbuds): nothing is decoded, so none of the book is missed.
+    bool waitingForAudio() const { return _waitingForAudio; }
     const String& folder() const { return _folder; }
     String partName() const;      // file name of the part playing (or "")
     int partIndex() const { return _playingIndex.load(); }
@@ -76,6 +82,7 @@ private:
     std::atomic<uint32_t> _revision{0};  // bumped by the UI and the decoder task
     bool _active = false;         // holding full CPU speed
     bool _onEarbuds = false;
+    bool _waitingForAudio = false;  // shown: the audio chip is not ready yet
 
     std::mutex _requestLock;      // guards _requestPath
     String _requestPath;

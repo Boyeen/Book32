@@ -36,6 +36,8 @@
 
 static const char* READER_PROGRESS_PATH = "/reader_progress.json";
 static const uint32_t READER_LAYOUT_VERSION = 7;
+// /reader_progress.json keeps every book's place: room for a few dozen books.
+static const size_t READER_PROGRESS_DOC_BYTES = 16384;
 static const unsigned long PROGRESS_SAVE_DELAY_MS = 2000;
 
 // The library is a bookshelf: three rounded planks of three books, each book
@@ -491,13 +493,23 @@ bool AppReader::hasBootResume() {
     File file = EbookFS.open(READER_PROGRESS_PATH, "r");
     if (!file) return false;
 
-    DynamicJsonDocument doc(2048);
-    DeserializationError error = deserializeJson(doc, file);
+    // The file keeps every book's place and outgrows a small document: read
+    // only the two keys this needs.
+    StaticJsonDocument<64> filter;
+    filter["lastBook"] = true;
+    filter["resumeOnBoot"] = true;
+    DynamicJsonDocument doc(1024);
+    DeserializationError error = deserializeJson(doc, file, DeserializationOption::Filter(filter));
     file.close();
-    if (error) return false;
+    if (error) {
+        Serial.printf("AppReader: reading progress unreadable at startup (%s)\n", error.c_str());
+        return false;
+    }
 
     String lastBook = doc["lastBook"] | "";
-    if (lastBook.length() == 0 || !doc["resumeOnBoot"]) return false;
+    const bool resume = doc["resumeOnBoot"] | false;
+    Serial.printf("AppReader: last book \"%s\", reopen at startup: %s\n", lastBook.c_str(), resume ? "yes" : "no");
+    if (lastBook.length() == 0 || !resume) return false;
     return EbookFS.exists(lastBook);
 }
 
@@ -810,7 +822,7 @@ bool AppReader::drawSleepCover(const String& message) {
     String lastBook;
     File progress = EbookFS.open(READER_PROGRESS_PATH, "r");
     if (progress) {
-        DynamicJsonDocument doc(2048);
+        DynamicJsonDocument doc(READER_PROGRESS_DOC_BYTES);
         if (!deserializeJson(doc, progress)) lastBook = doc["lastBook"] | "";
         progress.close();
     }
@@ -1210,7 +1222,7 @@ bool AppReader::openSavedProgress() {
     File file = EbookFS.open(READER_PROGRESS_PATH, "r");
     if (!file) return false;
 
-    DynamicJsonDocument doc(2048);
+    DynamicJsonDocument doc(READER_PROGRESS_DOC_BYTES);
     DeserializationError error = deserializeJson(doc, file);
     file.close();
     if (error) return false;
@@ -1228,7 +1240,7 @@ bool AppReader::loadBookProgress(const String& path, int& chapter, PagePointer& 
     File file = EbookFS.open(READER_PROGRESS_PATH, "r");
     if (!file) return false;
 
-    DynamicJsonDocument doc(4096);
+    DynamicJsonDocument doc(READER_PROGRESS_DOC_BYTES);
     DeserializationError error = deserializeJson(doc, file);
     file.close();
     if (error) return false;
@@ -1252,7 +1264,7 @@ bool AppReader::loadBookProgress(const String& path, int& chapter, PagePointer& 
 int AppReader::loadPageProgress(const String& path) {
     File file = EbookFS.open(READER_PROGRESS_PATH, "r");
     if (!file) return 0;
-    DynamicJsonDocument doc(4096);
+    DynamicJsonDocument doc(READER_PROGRESS_DOC_BYTES);
     const bool parsed = !deserializeJson(doc, file);
     file.close();
     if (!parsed) return 0;
@@ -1271,7 +1283,7 @@ void AppReader::saveReadingProgress(bool resumeOnBoot) {
     _progressSavePending = false;
     if (_currentBookPath.length() == 0 || _state != VIEW_READING) return;
 
-    DynamicJsonDocument doc(4096);
+    DynamicJsonDocument doc(READER_PROGRESS_DOC_BYTES);
     if (EbookFS.exists(READER_PROGRESS_PATH)) {
         File existing = EbookFS.open(READER_PROGRESS_PATH, "r");
         if (existing) {
@@ -1321,7 +1333,7 @@ void AppReader::markProgressInactive() {
     File file = EbookFS.open(READER_PROGRESS_PATH, "r");
     if (!file) return;
 
-    DynamicJsonDocument doc(4096);
+    DynamicJsonDocument doc(READER_PROGRESS_DOC_BYTES);
     DeserializationError error = deserializeJson(doc, file);
     file.close();
     if (error) return;
@@ -2510,7 +2522,7 @@ bool savedList(const String& filename, String& json) {
     int current = -1;
     File progress = EbookFS.open(READER_PROGRESS_PATH, "r");
     if (progress) {
-        DynamicJsonDocument saved(4096);
+        DynamicJsonDocument saved(READER_PROGRESS_DOC_BYTES);
         const bool parsed = !deserializeJson(saved, progress);
         progress.close();
         JsonObject book = parsed ? saved["books"][path].as<JsonObject>() : JsonObject();
@@ -2576,7 +2588,7 @@ bool savePosition(const String& filename, int chapter) {
         }
     }
 
-    DynamicJsonDocument doc(4096);
+    DynamicJsonDocument doc(READER_PROGRESS_DOC_BYTES);
     File existing = EbookFS.open(READER_PROGRESS_PATH, "r");
     if (existing) {
         deserializeJson(doc, existing);

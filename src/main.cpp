@@ -36,6 +36,7 @@
 #include "../Apps/AppMusic/AppMusic.h"
 #include "../Apps/AppAudiobook/AppAudiobook.h"
 #include "../Apps/AppAudiobook/AudiobookPlayer.h"
+#include "MetalioAudio.h"
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include "../Apps/AppUsbDrive/AppUsbDrive.h"
 #include "MetalioUsbDrive.h"
@@ -313,7 +314,10 @@ void setup() {
     // Audiobooks are always there on boards with audio (not an installer
     // choice), so the main menu is too: AppSelection::launcher().
     appMgr.registerApp(new AppAudiobook());
-    BatteryMgr::getInstance().setBeforeSleep([] { AudiobookPlayer::instance().stopForSleep(); });
+    BatteryMgr::getInstance().setBeforeSleep([] {
+        AudiobookPlayer::instance().stopForSleep();
+        MetalioAudio::rememberOutputForSleep();  // the next start follows it
+    });
 #endif
 #if defined(BOARD_METALIO_EINK4_PLUS)
     appMgr.registerApp(new AppUsbDrive());  // copy books from a computer over USB
@@ -336,11 +340,23 @@ void setup() {
         Serial.println("Failed to start network task; continuing offline");
     }
 
+#if BOOK32_HAS_MUSIC
+    // Asked here so the request is used up whichever screen opens.
+    const bool wakeToAudiobooks = AudiobookPlayer::takeWakeRequest();
+#else
+    const bool wakeToAudiobooks = false;
+#endif
     if (readerApp->hasBootResume()) {
         displayMgr.showBootScreen(100, "Opening reader");
         displayMgr.finishBootScreen();
         readerApp->resumeSavedBookOnStart();
         appMgr.switchTo(1);
+    } else if (wakeToAudiobooks) {
+        // Slept in Audiobooks, or while a book played: back to its first
+        // screen, with "Continue" at the top. It does not start playing.
+        displayMgr.showBootScreen(100, "Opening audiobooks");
+        displayMgr.finishBootScreen();
+        appMgr.switchTo("Audiobooks");
     } else {
         displayMgr.showBootScreen(100, "Opening menu");
         displayMgr.finishBootScreen();

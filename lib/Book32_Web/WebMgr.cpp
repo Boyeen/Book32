@@ -478,7 +478,7 @@ void removeBookProgress(const String& filename) {
     File file = EbookFS.open(READER_PROGRESS_PATH, "r");
     if (!file) return;
 
-    DynamicJsonDocument doc(4096);
+    DynamicJsonDocument doc(16384);
     DeserializationError error = deserializeJson(doc, file);
     file.close();
     if (error) return;
@@ -1356,7 +1356,7 @@ void WebMgr::setupEndpoints() {
         if (EbookFS.exists(READER_PROGRESS_PATH)) {
             File file = EbookFS.open(READER_PROGRESS_PATH, "r");
             if (file) {
-                DynamicJsonDocument savedDoc(4096);
+                DynamicJsonDocument savedDoc(16384);
                 DeserializationError error = deserializeJson(savedDoc, file);
                 file.close();
 

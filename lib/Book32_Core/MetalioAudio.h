@@ -49,6 +49,13 @@ void streamStats(uint32_t& underruns, uint32_t& dropped, uint32_t& buffered);
 // (mode 1). Remembered earbuds are tried at start-up. All of these return at
 // once; the chip's task does the work.
 bool earbudsConnected();
+// True while no sound can come out yet: the chip is still starting up, or is
+// connecting to earbuds (it is in transmit mode then, with the speaker off).
+// A player waits rather than play into nothing.
+bool settling();
+// Before sleep: remembers where sound goes now (earbuds connected, or the
+// speaker), so the next start tries the earbuds only if they were in use.
+void rememberOutputForSleep();
 bool hasEarbuds();            // remembered earbuds
 String earbudsName();         // remembered earbuds' name (or address)
 void scanEarbuds();           // lists devices for about 10 s
