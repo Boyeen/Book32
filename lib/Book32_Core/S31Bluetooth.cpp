@@ -469,6 +469,19 @@ void setTestTone(bool on) {
 }
 
 void update() {
+    // A connect can go unanswered (seen while Wi-Fi was busy): give up after 15 s.
+    static uint32_t connectingSince = 0;
+    if (s_state.load() == CONNECTING) {
+        if (!connectingSince) connectingSince = millis() | 1;
+        else if (millis() - connectingSince > 15000) {
+            Serial.println("S31 Bluetooth: no answer from the earbuds; giving up");
+            s_connectWhenReady = false;
+            s_wantDisconnect = true;
+            esp_a2d_source_disconnect(s_peer);
+            s_state = READY;
+            connectingSince = 0;
+        }
+    } else connectingSince = 0;
     static bool holding = false;
     const State s = s_state.load();
     const bool want = s == SCANNING || s == CONNECTING || s == CONNECTED || s == STREAMING;

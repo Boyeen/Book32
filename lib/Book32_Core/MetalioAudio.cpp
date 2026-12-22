@@ -1,4 +1,5 @@
 #include "MetalioAudio.h"
+#include "S31Bluetooth.h"
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include <Arduino.h>
 #include <driver/i2s_std.h>
@@ -28,7 +29,6 @@ constexpr int CLICK_SAMPLES = SAMPLE_RATE * (CLICK_LEAD_MS + CLICK_MS) / 1000;
 std::atomic<bool> s_ready{false};
 std::atomic<bool> s_started{false};
 std::atomic<bool> s_chipSettled{false};  // the chip's start-up finished (ready or not)
-std::atomic<bool> s_connecting{false};   // connectTo() is running
 i2s_chan_handle_t s_tx = nullptr;
 int32_t* s_click = nullptr;  // stereo frames at full volume
 uint8_t s_clickVolume = 255;          // what s_scaled holds (the sound task's)
@@ -212,10 +212,30 @@ inline int16_t dcBlock(int c, int32_t x) {
     return int16_t(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
 }
 
-// One resampled 16 kHz frame, DC blocked, into the ring.
+// Earbuds (S31Bluetooth, 44.1 kHz): frames are batched here, at the stream
+// volume, then written to its ring. The fill band scales with the rate.
+constexpr uint32_t BT_BATCH = 2048;
+int16_t* s_btBatch = nullptr;    // BT_BATCH frames of left, right (PSRAM)
+uint32_t s_btBatchFrames = 0;
+int32_t s_btGain = 0;            // 1.0 = 65536
+uint32_t s_streamCap = STREAM_CAP;
+bool s_toEarbuds = false;        // where the producer sends now (its task only)
+std::atomic<uint32_t> s_btStreamAt{0};  // millis() of the last frames to the earbuds (0: none)
+
+inline int16_t clip16(int32_t v) { return int16_t(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
+
+// One resampled frame, DC blocked, into the ring (or the earbuds' batch).
 inline void pushSample(int32_t l, int32_t r, uint32_t& head, uint32_t& fill) {
     const int16_t yl = dcBlock(0, l), yr = dcBlock(1, r);
-    if (fill >= STREAM_CAP) { ++s_droppedSamples; return; }
+    if (fill >= s_streamCap) { ++s_droppedSamples; return; }
+    if (s_toEarbuds) {
+        if (s_btBatchFrames >= BT_BATCH) { ++s_droppedSamples; return; }
+        int16_t* f = s_btBatch + 2 * s_btBatchFrames++;
+        f[0] = clip16((int32_t(yl) * s_btGain) >> 16);
+        f[1] = clip16((int32_t(yr) * s_btGain) >> 16);
+        ++fill;
+        return;
+    }
     int16_t* f = s_ring + 2 * (head & RING_MASK);
     f[0] = yl;
     f[1] = yr;
@@ -227,7 +247,7 @@ bool startI2s();
 void buildClick();
 
 // --- The audio chip's UART: one task owns it --------------------------------
-enum Request : uint8_t { REQ_SCAN, REQ_CONNECT, REQ_RECONNECT, REQ_FORGET, REQ_RAW, REQ_SPEAKER };
+enum Request : uint8_t { REQ_RAW };
 struct Message { Request request; char address[13]; char name[40]; };
 struct Device { String address, name; };
 QueueHandle_t s_requests = nullptr;
@@ -352,69 +372,14 @@ bool setMode(uint8_t mode) {
     return false;
 }
 
-void useSpeaker(const char* why) {
-    s_earbuds = false;
-    if (s_mode != 1) setMode(1);
-    setStatus(why);
-}
-
-// In transmit mode: true once the earbuds are linked. Entering the mode makes
-// the chip reconnect its last earbuds by itself; a connect command sent over
-// that fails, so it is sent only when that does not come, or is for others.
-bool linkTo(const String& address, const String& name) {
-    waitFor(3000, [] { return s_linkUp.load() || s_reconnecting.load(); });
-    if (s_reconnecting && !s_linkUp) waitFor(6000, [] { return s_linkUp.load(); });
-    const bool others = s_reconnectName.length() && name.length() && s_reconnectName != name;
-    if (s_linkUp && !others) return true;
-    s_connectDone = false;
-    send(("AT+CONNECT=" + address).c_str());
-    return waitFor(15000, [] { return s_connectDone.load(); }) && s_connectResult;
-}
-
-bool connectTo(const String& address, const String& name) {
-    struct Connecting {
-        Connecting() { s_connecting = true; }
-        ~Connecting() { s_connecting = false; }
-    } connecting;
-    if (s_mode != 2 && !setMode(2)) { useSpeaker("Bluetooth audio unavailable"); return false; }
-    setStatus("Connecting to " + (name.length() ? name : address) + "...");
-    const bool scanned = s_scanned;
-    bool linked = linkTo(address, name);
-    if (linked && scanned) {
-        // After a scan the chip is linked (and now paired) but sends no audio
-        // clock: enter transmit mode afresh. It reconnects these earbuds.
-        linked = setMode(1) && setMode(2) && linkTo(address, name);
-    }
-    if (linked) {
-        s_earbuds = true;
-        // No play command is needed: what is sent on I2S while linked goes
-        // to the earbuds as music (A2DP), at the chip's 16 kHz.
-        setStatus("Connected: " + (name.length() ? name : address));
-        return true;
-    }
-    useSpeaker("Couldn't connect; using the speaker");
-    return false;
-}
-
 // Whether sound last went to the earbuds ("used" in metalio-bt). Start-up
-// tries the remembered earbuds only then: connecting keeps the speaker off
-// for 10 s or more, which is wasted when they are not being used.
+// reconnects the remembered earbuds (S31Bluetooth) only then: Bluetooth
+// takes about 60 KB of internal RAM, wasted when they are not being used.
 void saveEarbudsInUse(bool used) {
     Preferences prefs;
     if (!prefs.begin("metalio-bt", false)) return;
     if (prefs.getBool("used", true) != used) prefs.putBool("used", used);
     prefs.end();
-}
-
-void saveEarbuds(const String& address, const String& name) {
-    Preferences prefs;
-    if (!prefs.begin("metalio-bt", false)) return;
-    if (address.length()) { prefs.putString("addr", address); prefs.putString("name", name); }
-    else prefs.clear();
-    prefs.end();
-    lockStrings();
-    s_savedAddress = address; s_savedName = name;
-    unlockStrings();
 }
 
 void chipTask(void*) {
@@ -472,112 +437,26 @@ void chipTask(void*) {
         vTaskDelete(nullptr);
         return;
     }
-    {
-        Preferences prefs;
-        if (prefs.begin("metalio-bt", true)) {
-            const String a = prefs.getString("addr", ""), n = prefs.getString("name", "");
-            prefs.end();
-            lockStrings();
-            s_savedAddress = a; s_savedName = n;
-            unlockStrings();
-        }
-    }
     setStatus("Speaker");
-    String address, name;
-    bool used = true;
-    {
-        Preferences prefs;
-        if (prefs.begin("metalio-bt", true)) { used = prefs.getBool("used", true); prefs.end(); }
-    }
-    lockStrings();
-    address = s_savedAddress; name = s_savedName;
-    unlockStrings();
-    if (address.length() && !used) {
-        Serial.println("Metalio audio: the speaker was in use; not reconnecting the earbuds");
-    } else if (address.length()) {
-        s_connecting = true;  // before settled, so there is no gap between them
-        s_chipSettled = true;
-        // Remembered earbuds; if they are not there, the speaker until
-        // they are connected from Settings.
-        saveEarbudsInUse(connectTo(address, name));
-    }
     s_chipSettled = true;
     Message m;
     for (;;) {
         if (xQueueReceive(s_requests, &m, pdMS_TO_TICKS(50)) == pdTRUE) {
             switch (m.request) {
-            case REQ_SCAN:
-                if (s_earbuds) break;  // already listening there
-                lockStrings();
-                s_devices.clear();
-                unlockStrings();
-                ++s_devicesRevision;
-                if (s_mode != 2 && !setMode(2)) { useSpeaker("Bluetooth audio unavailable"); break; }
-                s_scanning = true;
-                setStatus("Looking for Bluetooth audio devices...");
-                s_scanned = true;
-                send("AT+INQUIRING");
-                waitFor(20000, [] { return !s_scanning.load(); });
-                s_scanning = false;
-                setStatus("Tap your earbuds to connect");
-                s_transmitUntil = millis() + 60000;
-                break;
-            case REQ_CONNECT:
-                if (connectTo(m.address, m.name)) { saveEarbuds(m.address, m.name); saveEarbudsInUse(true); }
-                break;
-            case REQ_RECONNECT:
-                lockStrings();
-                address = s_savedAddress; name = s_savedName;
-                unlockStrings();
-                if (address.length() && !s_earbuds && connectTo(address, name)) saveEarbudsInUse(true);
-                break;
             case REQ_RAW:  // serial "chip <command>": replies are logged by handleLine
                 send(m.name);
-                break;
-            case REQ_SPEAKER:  // serial "earbuds off": the speaker, earbuds still remembered
-                saveEarbudsInUse(false);
-                useSpeaker("Speaker");
-                break;
-            case REQ_FORGET:
-                saveEarbuds("", "");
-                useSpeaker("Speaker");
                 break;
             }
             continue;
         }
         pumpLines();
-        if (s_dropped.exchange(false)) useSpeaker("Earbuds disconnected; using the speaker");
         static uint32_t healedMs = 0;
         if (s_noClock.exchange(false) && millis() - healedMs > 30000) {
             healedMs = millis();
             Serial.println("Metalio audio chip: no audio clock; entering the mode again");
-            const bool earbuds = s_earbuds.exchange(false);
-            lockStrings();
-            address = s_savedAddress; name = s_savedName;
-            unlockStrings();
             const bool ok = setMode(1);
-            if (ok && earbuds && address.length()) connectTo(address, name);
-            else setStatus(ok ? "Speaker" : "Audio chip not answering");
+            setStatus(ok ? "Speaker" : "Audio chip not answering");
         }
-        // A scan left the chip transmitting and it linked to earbuds by itself
-        // (it reconnects ones it knows, even mid-scan): adopt them, as if
-        // picked, rather than dropping them when the pick time runs out.
-        if (s_transmitUntil && !s_earbuds && s_linkUp && !s_scanning) {
-            lockStrings();
-            String n = s_reconnectName, a;
-            for (const auto& d : s_devices) if (n.length() && d.name == n) a = d.address;
-            if (!a.length() && n == s_savedName) a = s_savedAddress;
-            unlockStrings();
-            s_transmitUntil = 0;
-            Serial.printf("Metalio audio chip: linked to %s by itself; using it\n", n.length() ? n.c_str() : "earbuds");
-            if (connectTo(a, n) && a.length()) { saveEarbuds(a, n); saveEarbudsInUse(true); }
-        }
-        // A scan left the chip transmitting; nothing was picked: speaker again.
-        if (s_transmitUntil && int32_t(millis() - s_transmitUntil) >= 0) {
-            s_transmitUntil = 0;
-            if (!s_earbuds) useSpeaker("Speaker");
-        }
-        if (s_earbuds) s_transmitUntil = 0;
     }
 }
 
@@ -662,6 +541,15 @@ void begin() {
 
 bool ready() { return s_ready; }
 
+void reconnectAtStart() {
+    if (!S31Bluetooth::hasEarbuds()) return;
+    bool used = true;
+    Preferences prefs;
+    if (prefs.begin("metalio-bt", true)) { used = prefs.getBool("used", true); prefs.end(); }
+    if (!used) { Serial.println("Metalio audio: the speaker was in use; not reconnecting the earbuds"); return; }
+    S31Bluetooth::reconnect();
+}
+
 void tone(unsigned hz, uint8_t volume) {
     if (!s_ready || !s_tx) return;
     if (hz && (volume == 0 || hz < 40 || hz > SAMPLE_RATE / 2)) hz = 0;
@@ -673,44 +561,10 @@ void tone(unsigned hz, uint8_t volume) {
 }
 
 namespace {
-// data: frames of `channels` (1 or 2) samples.
-void streamFrames(const int16_t* data, int channels, size_t frames, unsigned rate, uint8_t volume, bool exactRate) {
-    static uint8_t reported = 0;  // each reason once
-    auto refuse = [](uint8_t bit, const char* why) {
-        if (!(reported & bit)) { reported |= bit; Serial.printf("Metalio audio: no game sound: %s\n", why); }
-    };
-    if (!s_ready || !s_tx) { refuse(1, s_ready ? "I2S not running" : "speaker not ready"); return; }
-    if (!data || !frames || rate < 1000) { refuse(2, "no samples from the emulator"); return; }
-    if (!volume) { if (s_streaming.load()) streamStop(); return; }
-    if (!s_ring) {
-        s_ring = static_cast<int16_t*>(heap_caps_calloc(RING_SIZE * 2, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!s_ring) s_ring = static_cast<int16_t*>(heap_caps_calloc(RING_SIZE * 2, sizeof(int16_t), MALLOC_CAP_8BIT));
-        if (!s_ring) { refuse(4, "no memory for the ring"); return; }
-    }
-    if (!soundTaskReady()) { refuse(8, "sound task or its DMA buffer could not be made (internal RAM)"); return; }
-    s_streamVolume = min<uint8_t>(volume, 100);
-    s_streamAt = millis();
-    const bool starting = !s_streaming.load();
-    if (starting || rate != s_rs.rate) {
-        s_rs = Resampler();
-        s_rs.rate = rate;
-    }
-    uint32_t head = s_head.load();
-    uint32_t fill = head - s_tail.load();
-    // Keep the fill in its band: a little more or less output per input.
-    // The emulator runs at the panel's pace (about 53.5 of 59.7 fps), so the
-    // rate follows the fill: 8 Hz per sample off the middle, within +-20%
-    // (it only absorbs clock drift now that the emulator keeps full speed).
-    // The fill swings within each scan (frames come in pairs), so the rate
-    // follows its average over about half a second: no audible warble.
-    static float averageFill = (STREAM_LOW + STREAM_HIGH) / 2;
-    if (starting) averageFill = fill;
-    averageFill += (float(fill) - averageFill) * 0.04f;
-    const int32_t err = int32_t(averageFill) - int32_t((STREAM_LOW + STREAM_HIGH) / 2);
-    // exactRate: the producer paces itself by streamStats(); no nudging.
-    const uint32_t out = exactRate ? SAMPLE_RATE
-                                   : uint32_t(constrain(int32_t(SAMPLE_RATE) - 8 * err, int32_t(SAMPLE_RATE * 80 / 100),
-                                                        int32_t(SAMPLE_RATE * 120 / 100)));
+// Resamples frames of `channels` samples from `rate` to `out` Hz into the
+// chip's ring or the earbuds' batch (pushSample).
+void resampleInto(const int16_t* data, int channels, size_t frames, unsigned rate, uint32_t out, uint32_t& head,
+                  uint32_t& fill) {
     if (rate >= out * 3 / 2) {
         // Down (Game Boy 44.1 kHz): the average of the inputs in each output.
         for (size_t i = 0; i < frames; ++i) {
@@ -741,6 +595,85 @@ void streamFrames(const int16_t* data, int channels, size_t frames, unsigned rat
             s_rs.prev[1] = xr;
         }
     }
+}
+
+// data: frames of `channels` (1 or 2) samples.
+void streamFrames(const int16_t* data, int channels, size_t frames, unsigned rate, uint8_t volume, bool exactRate) {
+    static uint8_t reported = 0;  // each reason once
+    auto refuse = [](uint8_t bit, const char* why) {
+        if (!(reported & bit)) { reported |= bit; Serial.printf("Metalio audio: no game sound: %s\n", why); }
+    };
+    if (!data || !frames || rate < 1000) { refuse(2, "no samples from the emulator"); return; }
+    if (!volume) { if (streaming()) streamStop(); return; }
+    const bool earbuds = S31Bluetooth::streaming();
+    if (earbuds != s_toEarbuds) {
+        // The route changed (earbuds came or went): start afresh there.
+        if (earbuds) { s_streaming = false; s_flush = true; }
+        else { S31Bluetooth::flush(); s_btStreamAt = 0; }
+        s_toEarbuds = earbuds;
+        s_rs = Resampler();
+    }
+    if (earbuds) {
+        if (!s_btBatch) {
+            s_btBatch = static_cast<int16_t*>(heap_caps_malloc(BT_BATCH * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!s_btBatch) { refuse(16, "no memory for the earbuds' batch"); return; }
+        }
+        const uint8_t v = min<uint8_t>(volume, 100);
+        s_btGain = int32_t(65536.0f * (float(v) * v / 10000.0f));
+        s_btBatchFrames = 0;
+        const bool starting = !s_btStreamAt.load();
+        s_btStreamAt = millis() | 1;
+        if (starting || rate != s_rs.rate) { s_rs = Resampler(); s_rs.rate = rate; }
+        const uint32_t outRate = S31Bluetooth::SAMPLE_RATE;
+        s_streamCap = S31Bluetooth::capacity() - BT_BATCH;  // the players queue up to 200 ms
+        uint32_t fill = S31Bluetooth::buffered(), unused = 0;
+        static float btAverage = 0;
+        const float middle = float(STREAM_LOW + STREAM_HIGH) / 2 * outRate / SAMPLE_RATE;
+        if (starting) btAverage = fill;
+        btAverage += (float(fill) - btAverage) * 0.04f;
+        // As below: the rate follows the fill unless the producer paces itself.
+        const uint32_t out = exactRate ? outRate
+                                       : uint32_t(constrain(int32_t(outRate) - int32_t(8 * (btAverage - middle) * SAMPLE_RATE / outRate),
+                                                            int32_t(outRate * 80 / 100), int32_t(outRate * 120 / 100)));
+        resampleInto(data, channels, frames, rate, out, unused, fill);
+        if (s_btBatchFrames) {
+            const size_t taken = S31Bluetooth::write(s_btBatch, s_btBatchFrames);
+            s_droppedSamples += s_btBatchFrames - uint32_t(taken);
+        }
+        return;
+    }
+    s_streamCap = STREAM_CAP;
+    if (!s_ready || !s_tx) { refuse(1, s_ready ? "I2S not running" : "speaker not ready"); return; }
+    if (!s_ring) {
+        s_ring = static_cast<int16_t*>(heap_caps_calloc(RING_SIZE * 2, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!s_ring) s_ring = static_cast<int16_t*>(heap_caps_calloc(RING_SIZE * 2, sizeof(int16_t), MALLOC_CAP_8BIT));
+        if (!s_ring) { refuse(4, "no memory for the ring"); return; }
+    }
+    if (!soundTaskReady()) { refuse(8, "sound task or its DMA buffer could not be made (internal RAM)"); return; }
+    s_streamVolume = min<uint8_t>(volume, 100);
+    s_streamAt = millis();
+    const bool starting = !s_streaming.load();
+    if (starting || rate != s_rs.rate) {
+        s_rs = Resampler();
+        s_rs.rate = rate;
+    }
+    uint32_t head = s_head.load();
+    uint32_t fill = head - s_tail.load();
+    // Keep the fill in its band: a little more or less output per input.
+    // The emulator runs at the panel's pace (about 53.5 of 59.7 fps), so the
+    // rate follows the fill: 8 Hz per sample off the middle, within +-20%
+    // (it only absorbs clock drift now that the emulator keeps full speed).
+    // The fill swings within each scan (frames come in pairs), so the rate
+    // follows its average over about half a second: no audible warble.
+    static float averageFill = (STREAM_LOW + STREAM_HIGH) / 2;
+    if (starting) averageFill = fill;
+    averageFill += (float(fill) - averageFill) * 0.04f;
+    const int32_t err = int32_t(averageFill) - int32_t((STREAM_LOW + STREAM_HIGH) / 2);
+    // exactRate: the producer paces itself by streamStats(); no nudging.
+    const uint32_t out = exactRate ? SAMPLE_RATE
+                                   : uint32_t(constrain(int32_t(SAMPLE_RATE) - 8 * err, int32_t(SAMPLE_RATE * 80 / 100),
+                                                        int32_t(SAMPLE_RATE * 120 / 100)));
+    resampleInto(data, channels, frames, rate, out, head, fill);
     s_head.store(head);
     if (starting) {
         s_streaming = true;
@@ -760,14 +693,20 @@ void streamStereo(const int16_t* leftRight, size_t frames, unsigned rate, uint8_
 void streamStop() {
     s_streaming = false;
     s_flush = true;
+    if (s_btStreamAt.exchange(0)) S31Bluetooth::flush();
 }
 
-bool streaming() { return s_streaming.load(); }
+bool streaming() {
+    const uint32_t at = s_btStreamAt.load();
+    if (at && millis() - at <= STREAM_TIMEOUT_MS && S31Bluetooth::streaming()) return true;
+    return s_streaming.load();
+}
 
 void streamStats(uint32_t& underruns, uint32_t& dropped, uint32_t& buffered) {
     underruns = s_underruns.exchange(0);
     dropped = s_droppedSamples.exchange(0);
-    buffered = s_streaming.load() ? s_head.load() - s_tail.load() : 0;
+    if (S31Bluetooth::streaming()) buffered = s_btStreamAt.load() ? S31Bluetooth::buffered() : 0;
+    else buffered = s_streaming.load() ? s_head.load() - s_tail.load() : 0;
 }
 
 void click(uint8_t volume, uint16_t delayMs) {
@@ -778,44 +717,41 @@ void click(uint8_t volume, uint16_t delayMs) {
     s_clickRequest = min<uint8_t>(volume, 100);
     xTaskNotifyGive(s_toneTask);
 }
-bool earbudsConnected() { return s_earbuds; }
-bool settling() { return !s_chipSettled || s_connecting; }
+bool earbudsConnected() { return S31Bluetooth::connected(); }
+// The chip is starting, or earbuds are being connected.
+bool settling() { return !s_chipSettled || S31Bluetooth::state() == S31Bluetooth::CONNECTING; }
 
 void rememberOutputForSleep() {
     // Mid-connect counts as earbuds: they were being asked for.
-    const bool earbuds = s_earbuds.load() || s_connecting.load();
+    const S31Bluetooth::State state = S31Bluetooth::state();
+    const bool earbuds = S31Bluetooth::connected() || state == S31Bluetooth::CONNECTING;
     saveEarbudsInUse(earbuds);
     Serial.printf("Metalio audio: sleeping with sound on the %s\n", earbuds ? "earbuds" : "speaker");
 }
-bool scanning() { return s_scanning; }
-uint32_t devicesRevision() { return s_devicesRevision; }
-bool hasEarbuds() {
-    lockStrings();
-    const bool has = s_savedAddress.length() > 0;
-    unlockStrings();
-    return has;
-}
-String earbudsName() {
-    lockStrings();
-    String n = s_savedName.length() ? s_savedName : s_savedAddress;
-    unlockStrings();
-    return n;
-}
+// Earbuds: the S31's own Bluetooth (S31Bluetooth). The chip only drives the speaker.
+bool scanning() { return S31Bluetooth::scanning(); }
+uint32_t devicesRevision() { return S31Bluetooth::devicesRevision(); }
+bool hasEarbuds() { return S31Bluetooth::hasEarbuds(); }
+String earbudsName() { return S31Bluetooth::earbudsName(); }
+// Only audio devices (headphones, speakers) are listed.
 size_t deviceCount() {
-    lockStrings();
-    const size_t n = s_devices.size();
-    unlockStrings();
-    return n;
+    String a, n;
+    bool audio;
+    size_t count = 0;
+    for (size_t i = 0; S31Bluetooth::device(i, a, n, audio); ++i) count += audio;
+    return count;
 }
 bool device(size_t index, String& address, String& name) {
-    lockStrings();
-    const bool ok = index < s_devices.size();
-    if (ok) { address = s_devices[index].address; name = s_devices[index].name; }
-    unlockStrings();
-    return ok;
+    bool audio;
+    for (size_t i = 0; S31Bluetooth::device(i, address, name, audio); ++i)
+        if (audio && index-- == 0) return true;
+    return false;
 }
 void rawCommand(const String& text) { request(REQ_RAW, "", text); }
-void testSpeaker() { request(REQ_SPEAKER); }
+void testSpeaker() {  // serial "earbuds off": the speaker, earbuds still remembered
+    saveEarbudsInUse(false);
+    S31Bluetooth::disconnect();
+}
 // Before the chip's rail is cut: stop the UART and I2S and float their pins.
 void releasePins() {
     if (s_i2sMutex && xSemaphoreTake(s_i2sMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
@@ -843,7 +779,7 @@ void powerCycleChip() {
     MetalioBoard::setOutput(MetalioBoard::PIN_MOTOR, false);
     ESP.restart();
 }
-uint32_t outputRate() { return SAMPLE_RATE; }
+uint32_t outputRate() { return S31Bluetooth::streaming() ? S31Bluetooth::SAMPLE_RATE : SAMPLE_RATE; }
 void printDiagnostics() {
     static uint32_t lastMs = 0, lastFrames = 0;
     const uint32_t now = millis(), frames = s_i2sFrames.load();
@@ -858,14 +794,22 @@ void printDiagnostics() {
     lastMs = now; lastFrames = frames;
 }
 String bluetoothStatus() {
+    if (S31Bluetooth::started()) return S31Bluetooth::status();
+    if (S31Bluetooth::hasEarbuds()) return S31Bluetooth::earbudsName() + " not connected";
     lockStrings();
-    String s = s_status;
+    String s = s_status;  // the chip's: "Speaker" or "Audio chip not answering"
     unlockStrings();
     return s;
 }
-void scanEarbuds() { request(REQ_SCAN); }
-void connectEarbuds(const String& address, const String& name) { request(REQ_CONNECT, address, name); }
-void reconnectEarbuds() { request(REQ_RECONNECT); }
-void forgetEarbuds() { request(REQ_FORGET); }
+void scanEarbuds() { S31Bluetooth::scan(); }
+void connectEarbuds(const String& address, const String& name) {
+    saveEarbudsInUse(true);
+    S31Bluetooth::connect(address, name);
+}
+void reconnectEarbuds() {
+    saveEarbudsInUse(true);
+    S31Bluetooth::reconnect();
+}
+void forgetEarbuds() { S31Bluetooth::forget(); }
 }  // namespace MetalioAudio
 #endif

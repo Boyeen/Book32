@@ -23,8 +23,12 @@ void click(uint8_t volume, uint16_t delayMs = 0);
 // A continuous square-wave tone for games (0 stops it); volume 0..100.
 void tone(unsigned hz, uint8_t volume);
 
+// From the main loop, once after start-up: reconnects the remembered earbuds
+// if sound went to them last (rememberOutputForSleep()).
+void reconnectAtStart();
+
 // Streamed sound for emulators: mono 16-bit samples at `rate` Hz, resampled
-// to the 16 kHz output and played after about 50 ms of buffering, at
+// to the output rate (16 kHz on the speaker, 44.1 kHz to earbuds) and played after about 50 ms of buffering, at
 // `volume` (same curve as tone()), mixed with any tone. Never
 // blocks: samples that do not fit are dropped, and a gap plays as silence.
 // Call from one task only (the emulator's). The stream stops by itself when
@@ -38,19 +42,18 @@ void stream(const int16_t* mono, size_t frames, unsigned rate, uint8_t volume, b
 void streamStereo(const int16_t* leftRight, size_t frames, unsigned rate, uint8_t volume, bool exactRate = false);
 void streamStop();            // silence at once; buffered samples are dropped
 bool streaming();
-// The output rate: 16000, the chip's clock, on the speaker and to earbuds.
+// The output rate: 16000 (the chip's clock) on the speaker, 44100 to earbuds.
 uint32_t outputRate();
 // Since the last call: chunks that ran dry, samples dropped (buffer full),
 // and the samples buffered now.
 void streamStats(uint32_t& underruns, uint32_t& dropped, uint32_t& buffered);
 
-// Bluetooth earbuds or speaker, through the same chip's transmit mode (mode 2).
-// While they are connected all sound goes to them; otherwise to the speaker
-// (mode 1). Remembered earbuds are tried at start-up. All of these return at
-// once; the chip's task does the work.
+// Bluetooth earbuds, through the S31's own Bluetooth (S31Bluetooth, A2DP at
+// 44.1 kHz). While they are connected streamed sound goes to them; otherwise
+// to the speaker (the chip stays in mode 1). All of these return at once.
 bool earbudsConnected();
 // True while no sound can come out yet: the chip is still starting up, or is
-// connecting to earbuds (it is in transmit mode then, with the speaker off).
+// connecting to earbuds.
 // A player waits rather than play into nothing.
 bool settling();
 // Before sleep: remembers where sound goes now (earbuds connected, or the

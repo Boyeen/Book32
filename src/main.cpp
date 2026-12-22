@@ -424,6 +424,11 @@ void loop() {
     AudiobookPlayer::instance().update();  // plays on whichever app is open
 #if defined(BOARD_METALIO_EINK4_PLUS)
     S31Bluetooth::update();  // full CPU speed while earbuds are in use
+    {
+        // Once start-up Wi-Fi is done: a connect while it runs can go unanswered.
+        static bool earbudsTried = false;
+        if (!earbudsTried && !gNetworkStartupInProgress) { earbudsTried = true; MetalioAudio::reconnectAtStart(); }
+    }
 #endif
     stage("audiobook");
 #endif

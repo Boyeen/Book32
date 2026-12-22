@@ -1,3 +1,4 @@
+#include "AudioResampler.h"
 #include "AudiobookPlayer.h"
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include "AppMgr.h"
@@ -17,6 +18,7 @@
 
 namespace {
 constexpr uint32_t BUFFER_MS = 70;     // queued audio before the decoder waits
+constexpr uint32_t EARBUDS_BUFFER_MS = 200;  // of the S31Bluetooth ring's 370 ms
 constexpr size_t IN_SIZE = 16384;      // MP3 read buffer
 constexpr uint32_t SAVE_EVERY_MS = 20000;
 constexpr uint32_t REWIND_ON_RESUME_MS = 3000;
@@ -31,76 +33,8 @@ void* psramAlloc(size_t bytes) {
 
 // Same windowed-sinc resampler as the Music app (32 taps, 128 phases), so
 // 44.1/48 kHz recordings do not alias on the way down to the chip's 16 kHz.
-class Resampler {
-public:
-    static constexpr int TAPS = 32, HALF = TAPS / 2, PHASES = 128;
-    bool begin() {
-        _table = static_cast<float*>(psramAlloc((PHASES + 1) * TAPS * sizeof(float)));
-        _buf = static_cast<float*>(psramAlloc(BUF_SIZE * sizeof(float)));
-        return _table && _buf;
-    }
-    void end() { free(_table); free(_buf); _table = _buf = nullptr; }
-    void reset() { _rate = 0; }
-    size_t process(const int16_t* in, size_t n, unsigned rate, unsigned outRate, int16_t* out, size_t maxOut) {
-        if (rate != _rate || outRate != _outRate) setup(rate, outRate);
-        size_t produced = 0, i = 0;
-        while (i < n) {
-            const size_t take = std::min(n - i, BUF_SIZE - _len);
-            for (size_t k = 0; k < take; ++k) _buf[_len++] = in[i + k];
-            i += take;
-            while (_pos + HALF < double(_len) && produced < maxOut) {
-                const int i0 = int(_pos);
-                const int phase = int((_pos - i0) * PHASES + 0.5);
-                const float* h = _table + phase * TAPS;
-                const float* x = _buf + (i0 - HALF + 1);
-                float acc = 0;
-                for (int k = 0; k < TAPS; ++k) acc += x[k] * h[k];
-                if (acc > 32767.f) acc = 32767.f;
-                else if (acc < -32768.f) acc = -32768.f;
-                out[produced++] = int16_t(lrintf(acc));
-                _pos += _step;
-            }
-            const int drop = int(_pos) - HALF + 1;
-            if (drop > 0) {
-                memmove(_buf, _buf + drop, (_len - drop) * sizeof(float));
-                _len -= drop;
-                _pos -= drop;
-            }
-        }
-        return produced;
-    }
-
-private:
-    static constexpr size_t BUF_SIZE = 4096;
-    void setup(unsigned rate, unsigned outRate) {
-        _rate = rate;
-        _outRate = outRate;
-        _step = double(rate) / outRate;
-        const double fc = 0.45 * std::min(rate, outRate) / double(rate);
-        for (int p = 0; p <= PHASES; ++p) {
-            double sum = 0;
-            float* row = _table + p * TAPS;
-            for (int k = 0; k < TAPS; ++k) {
-                const double d = (k - HALF + 1) - double(p) / PHASES;
-                const double x = 2 * fc * d;
-                const double sinc = fabs(x) < 1e-9 ? 1.0 : sin(M_PI * x) / (M_PI * x);
-                const double t = d / HALF;
-                const double w = fabs(t) >= 1 ? 0 : 0.42 + 0.5 * cos(M_PI * t) + 0.08 * cos(2 * M_PI * t);
-                row[k] = float(2 * fc * sinc * w);
-                sum += row[k];
-            }
-            for (int k = 0; k < TAPS; ++k) row[k] = float(row[k] / sum);
-        }
-        _len = TAPS;
-        for (int k = 0; k < TAPS; ++k) _buf[k] = 0;
-        _pos = HALF;
-    }
-    unsigned _rate = 0, _outRate = 0;
-    double _step = 1, _pos = 0;
-    float* _table = nullptr;
-    float* _buf = nullptr;
-    size_t _len = 0;
-};
+// The fixed-point resampler (AudioResampler.h); left and right fed alike.
+using Resampler = AudioResampler;
 
 // Skips an ID3v2 tag (album art can be large) so decoding starts on audio.
 void skipId3(File& f) {
@@ -519,7 +453,9 @@ void AudiobookPlayer::decodeLoop() {
         uint32_t underruns, dropped, buffered;
         MetalioAudio::streamStats(underruns, dropped, buffered);
         const unsigned outRate = MetalioAudio::outputRate();
-        if (buffered > outRate * BUFFER_MS / 1000) { vTaskDelay(pdMS_TO_TICKS(8)); continue; }
+        // Earbuds (44.1 kHz) take sound in bursts: keep more queued there.
+        const uint32_t bufferMs = outRate > 16000 ? EARBUDS_BUFFER_MS : BUFFER_MS;
+        if (buffered > outRate * bufferMs / 1000) { vTaskDelay(pdMS_TO_TICKS(8)); continue; }
 
         if (!eof && inLen < IN_SIZE / 2) {
             const size_t n = file.read(in + inLen, IN_SIZE - inLen);
@@ -545,6 +481,13 @@ void AudiobookPlayer::decodeLoop() {
         _bytePos = uint32_t(file.position() - inLen);
         if (samples > 0 && info.hz > 0) {
             const bool stereo = info.channels == 2;
+            static uint32_t shown = 0;
+            const uint32_t format = uint32_t(info.hz) << 8 | uint32_t(info.channels) << 1 | (outRate > 16000);
+            if (format != shown) {
+                shown = format;
+                Serial.printf("Audiobook: %d Hz %s -> %u Hz%s\n", info.hz, stereo ? "stereo" : "mono", outRate,
+                              unsigned(info.hz) == outRate ? " (no resampling)" : "");
+            }
             int16_t* left = ch;
             int16_t* right = ch + CH_MAX;
             for (int i = 0; i < samples; ++i) {
