@@ -253,6 +253,7 @@ void onA2d(esp_a2d_cb_event_t event, esp_a2d_cb_param_t* param) {
                 const bool asked = s_wantDisconnect.exchange(false);
                 s_state = S31Bluetooth::READY;
                 if (was && !asked) s_dropped = true;
+                s_flush = true;  // what was queued for them is stale by the time they are back
                 Serial.printf("S31 Bluetooth: disconnected%s\n", asked ? "" : " (not asked)");
             }
             break;

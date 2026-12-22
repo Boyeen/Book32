@@ -527,9 +527,24 @@ void buildClick() {
 
 }  // namespace
 
+namespace {
+// Remembered earbuds that were in use when the device slept. Until start-up
+// reconnects them (reconnectAtStart(), after start-up Wi-Fi), a player waits
+// (settling()) rather than start on the speaker: at most 30 s from boot.
+bool earbudsInUse() {
+    if (!S31Bluetooth::hasEarbuds()) return false;
+    bool used = true;
+    Preferences prefs;
+    if (prefs.begin("metalio-bt", true)) { used = prefs.getBool("used", true); prefs.end(); }
+    return used;
+}
+std::atomic<bool> s_earbudsExpected{false};
+}  // namespace
+
 namespace MetalioAudio {
 void begin() {
     if (s_started.exchange(true)) return;
+    s_earbudsExpected = earbudsInUse();
     Serial1.begin(115200, SERIAL_8N1, UART_RX, UART_TX);
     s_lock = xSemaphoreCreateMutex();
     s_i2sMutex = xSemaphoreCreateMutex();
@@ -541,13 +556,15 @@ void begin() {
 
 bool ready() { return s_ready; }
 
+
 void reconnectAtStart() {
-    if (!S31Bluetooth::hasEarbuds()) return;
-    bool used = true;
-    Preferences prefs;
-    if (prefs.begin("metalio-bt", true)) { used = prefs.getBool("used", true); prefs.end(); }
-    if (!used) { Serial.println("Metalio audio: the speaker was in use; not reconnecting the earbuds"); return; }
-    S31Bluetooth::reconnect();
+    const bool expected = s_earbudsExpected.load() || earbudsInUse();
+    if (!expected) {
+        if (S31Bluetooth::hasEarbuds()) Serial.println("Metalio audio: the speaker was in use; not reconnecting the earbuds");
+        return;
+    }
+    S31Bluetooth::reconnect();  // CONNECTING from here: settling() covers it
+    s_earbudsExpected = false;
 }
 
 void tone(unsigned hz, uint8_t volume) {
@@ -719,7 +736,10 @@ void click(uint8_t volume, uint16_t delayMs) {
 }
 bool earbudsConnected() { return S31Bluetooth::connected(); }
 // The chip is starting, or earbuds are being connected.
-bool settling() { return !s_chipSettled || S31Bluetooth::state() == S31Bluetooth::CONNECTING; }
+bool settling() {
+    if (s_earbudsExpected.load() && millis() > 30000) s_earbudsExpected = false;
+    return !s_chipSettled || s_earbudsExpected.load() || S31Bluetooth::state() == S31Bluetooth::CONNECTING;
+}
 
 void rememberOutputForSleep() {
     // Mid-connect counts as earbuds: they were being asked for.
