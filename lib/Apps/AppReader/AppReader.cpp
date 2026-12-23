@@ -604,6 +604,7 @@ void AppReader::stop() {
     closeBook(!_stoppingForSleep);
     InputMgr::getInstance().clearCallback();
     InputMgr::getInstance().clearTouchCallback();
+    InputMgr::getInstance().clearSwipeCallback();
 }
 
 void AppReader::stopForSleep() {
@@ -2170,15 +2171,14 @@ struct MenuLayout {
     int sizeLabelY, familyLabelY, turnLabelY;
     int alignRowY, refreshRowY, brightRowY, warmRowY;  // inline rows: top
     int rowH;
-    MenuRect sizeStep[4];   // -5, -1, +1, +5
-    MenuRect sizeValue;
+    MenuRect sizeSlider;    // tap a spot to set the size there
     MenuRect preview;
     MenuRect family[4];     // Open Sans, Darker, Darkest (Open Sans weights), FreeSans
     MenuRect align[2];      // Left, Justified
     MenuRect turn[ReaderFontSize::TURN_COUNT];
     MenuRect refreshDown, refreshValue, refreshUp;
-    MenuRect brightDown, brightValue, brightUp;
-    MenuRect warmDown, warmValue, warmUp;
+    MenuRect brightSlider, brightValue;  // the value: tap to turn the light on or off
+    MenuRect warmSlider, warmValue;
     MenuRect library, resume;
 
     MenuLayout(int w, int h) {
@@ -2199,16 +2199,7 @@ struct MenuLayout {
         // Text size
         sizeLabelY = y + labelH - u(8);
         y += labelH;
-        const int stepW = (inner - u(130) - gap * 4) / 4;
-        int x = margin;
-        for (int i = 0; i < 4; i++) {
-            if (i == 2) {
-                sizeValue = {x, y, u(130), rowH};
-                x += u(130) + gap;
-            }
-            sizeStep[i] = {x, y, stepW, rowH};
-            x += stepW + gap;
-        }
+        sizeSlider = {margin, y, inner, rowH};
         y += rowH + gap;
         preview = {margin, y, inner, u(84)};
         y += preview.h + sectionGap;
@@ -2248,8 +2239,16 @@ struct MenuLayout {
         stepper(refreshRowY, refreshDown, refreshValue, refreshUp);
         if (MENU_HAS_LIGHT) {
             y += sectionGap - gap;
-            stepper(brightRowY, brightDown, brightValue, brightUp);
-            stepper(warmRowY, warmDown, warmValue, warmUp);
+            // Slider rows: label, slider, value at the right end.
+            const int valueW = u(80);
+            auto slider = [&](int& rowY, MenuRect& bar, MenuRect& value) {
+                rowY = y;
+                bar = {ctlX, y, ctlW - valueW - gap, rowH};
+                value = {w - margin - valueW, y, valueW, rowH};
+                y += rowH + gap;
+            };
+            slider(brightRowY, brightSlider, brightValue);
+            slider(warmRowY, warmSlider, warmValue);
         } else {
             brightRowY = warmRowY = -1;
         }
@@ -2291,8 +2290,47 @@ void drawMenuValue(Book32Display& display, const MenuRect& r, const char* text) 
 }
 
 const char* const TURN_LABELS[4] = {"Standard", "Wipe", "Clear", "Flip"};
-const int SIZE_STEPS[4] = {-5, -1, 1, 5};
-const char* const SIZE_STEP_LABELS[4] = {"-5", "-1", "+1", "+5"};
+// Sliders: a track with the part up to the value filled, and a handle. The
+// track is inset by half a handle so both ends can be reached.
+int sliderHandleW(const MenuRect& r) { return r.h / 3; }
+int sliderLeft(const MenuRect& r) { return r.x + sliderHandleW(r) / 2; }
+int sliderWidth(const MenuRect& r) { return r.w - sliderHandleW(r); }
+
+void drawSlider(Book32Display& display, const MenuRect& r, int value, int lo, int hi, bool active = true) {
+    const int trackH = max(6, r.h / 6), trackY = r.y + (r.h - trackH) / 2;
+    const int left = sliderLeft(r), width = sliderWidth(r);
+    const int pos = left + (width * (constrain(value, lo, hi) - lo)) / max(1, hi - lo);
+    display.drawRect(left, trackY, width, trackH, GxEPD_BLACK);
+    if (active) display.fillRect(left, trackY, pos - left, trackH, GxEPD_BLACK);
+    const int hw = sliderHandleW(r), hh = r.h - r.h / 4;
+    const int hx = pos - hw / 2, hy = r.y + (r.h - hh) / 2;
+    display.fillRect(hx, hy, hw, hh, GxEPD_WHITE);
+    display.drawRect(hx, hy, hw, hh, GxEPD_BLACK);
+    display.drawRect(hx + 1, hy + 1, hw - 2, hh - 2, GxEPD_BLACK);
+    if (active) display.fillRect(hx + 4, hy + 4, hw - 8, hh - 8, GxEPD_BLACK);
+}
+
+// The value at a tap on the slider, rounded to `step`.
+int sliderValueAt(const MenuRect& r, int x, int lo, int hi, int step) {
+    const int width = sliderWidth(r);
+    const int raw = lo + ((x - sliderLeft(r)) * (hi - lo) + width / 2) / max(1, width);
+    const int snapped = lo + ((raw - lo + step / 2) / step) * step;
+    return constrain(snapped, lo, hi);
+}
+
+// A tap on the slider's row, a little above and below it too.
+bool sliderHit(const MenuRect& r, int x, int y) {
+    const int slack = r.h / 5;
+    return x >= r.x - slack && x < r.x + r.w + slack && y >= r.y - slack && y < r.y + r.h + slack;
+}
+
+// Steps for a swipe of dx pixels: a short swipe is one step, then one more
+// every ~80 px (Metalio). Right is more.
+int swipeSteps(int dx) {
+    const int extraPx = SCREEN_WIDTH * 80 / 668;
+    const int n = 1 + (abs(dx) - 50) / extraPx;
+    return dx < 0 ? -n : n;
+}
 
 }  // namespace
 
@@ -2302,11 +2340,15 @@ void AppReader::openMenu() {
     _menuLayoutChanged = false;
     _menuSettingsChanged = false;
     _needsRedraw = true;
+    InputMgr::getInstance().setSwipeCallback([this](uint16_t x, uint16_t y, int dx, int) {
+        if (_menuOpen) menuSwipe(x, y, dx);
+    });
 }
 
 void AppReader::closeMenu() {
     if (!_menuOpen) return;
     _menuOpen = false;
+    InputMgr::getInstance().clearSwipeCallback();
     if (_menuLayoutChanged || _menuSettingsChanged) saveSettings();
     // The page keeps its starting position; a new size or font only moves
     // where it ends, so the saved page starts for the old layout go.
@@ -2334,11 +2376,19 @@ void AppReader::menuTouch(uint16_t x, uint16_t y) {
         closeMenu();
         return;
     }
-    for (int i = 0; i < 4; i++) {
-        if (layout.sizeStep[i].contains(x, y)) {
-            menuFontSize(_fontPx + SIZE_STEPS[i]);
+    if (sliderHit(layout.sizeSlider, x, y)) {
+        // Near the handle: one size smaller or larger (the side of the tap).
+        // Further away: that size.
+        const MenuRect& r = layout.sizeSlider;
+        const int lo = ReaderFontSize::MIN_PX, hi = ReaderFontSize::MAX_PX;
+        const int handleX = sliderLeft(r) + (sliderWidth(r) * (_fontPx - lo)) / (hi - lo);
+        const int off = int(x) - handleX;
+        if (abs(off) <= sliderHandleW(r) * 3 / 2) {
+            if (off) menuFontSize(_fontPx + (off > 0 ? 1 : -1));
             return;
         }
+        menuFontSize(sliderValueAt(r, x, lo, hi, 1));
+        return;
     }
     for (int i = 0; i < 4; i++) {
         if (!layout.family[i].contains(x, y)) continue;
@@ -2392,21 +2442,15 @@ void AppReader::menuTouch(uint16_t x, uint16_t y) {
         MetalioControls::Settings ls = controls.settings();
         const bool on = display.frontlightOn();
         bool changed = false;
-        if (layout.brightDown.contains(x, y)) {
-            if (!on) return;
-            if (ls.brightness <= 10) display.setFrontlight(false);
-            else ls.brightness = constrain(int(ls.brightness) - (ls.brightness <= 20 ? 5 : 10), 10, 100);
-            changed = true;
-        } else if (layout.brightUp.contains(x, y)) {
-            if (!on) { ls.brightness = 10; display.setFrontlight(true); }
-            else ls.brightness = constrain(int(ls.brightness) + (ls.brightness < 20 ? 5 : 10), 10, 100);
-            changed = true;
-        } else if (layout.brightValue.contains(x, y)) {
+        if (layout.brightValue.contains(x, y)) {
             display.setFrontlight(!on);
             changed = true;
-        } else if (layout.warmDown.contains(x, y) || layout.warmUp.contains(x, y)) {
-            const int step = layout.warmUp.contains(x, y) ? 10 : -10;
-            ls.warmth = constrain(int(ls.warmth) + step, 0, 100);
+        } else if (sliderHit(layout.brightSlider, x, y)) {
+            ls.brightness = sliderValueAt(layout.brightSlider, x, 10, 100, 5);
+            if (!on) display.setFrontlight(true);
+            changed = true;
+        } else if (sliderHit(layout.warmSlider, x, y)) {
+            ls.warmth = sliderValueAt(layout.warmSlider, x, 0, 100, 5);
             if (!on) display.setFrontlight(true);
             changed = true;
         }
@@ -2425,6 +2469,55 @@ void AppReader::menuTouch(uint16_t x, uint16_t y) {
         return;
     }
     if (layout.resume.contains(x, y)) closeMenu();
+}
+
+// A swipe along a row steps its value by the swipe's length: a swipe across
+// the screen covers most of the range. Text size also follows a swipe on the
+// sample text below it.
+void AppReader::menuSwipe(uint16_t x, uint16_t y, int dx) {
+    (void)x;
+    const MenuLayout layout(SCREEN_WIDTH, SCREEN_HEIGHT);
+    const int slack = SCREEN_WIDTH / 48;  // the gaps between rows count too
+    auto inRow = [&](int rowY, int rowH) { return rowY >= 0 && int(y) >= rowY - slack && int(y) < rowY + rowH + slack; };
+    const int n = swipeSteps(dx);
+    if (inRow(layout.sizeSlider.y, layout.preview.y + layout.preview.h - layout.sizeSlider.y)) {
+        menuFontSize(_fontPx + n);
+        return;
+    }
+    if (inRow(layout.refreshRowY, layout.rowH)) {
+        const int value = constrain(_refreshEveryNPages + n, 1, 100);
+        if (!n || value == _refreshEveryNPages) return;
+        _refreshEveryNPages = value;
+        _menuSettingsChanged = true;
+        _needsRedraw = true;
+        return;
+    }
+#if defined(BOARD_METALIO_EINK4_PLUS)
+    const bool bright = inRow(layout.brightRowY, layout.rowH), warm = inRow(layout.warmRowY, layout.rowH);
+    if (!bright && !warm) return;
+    const int delta = n * 5;  // 5% a step
+    auto& controls = MetalioControls::instance();
+    auto& display = DisplayMgr::getInstance().getDisplay();
+    MetalioControls::Settings ls = controls.settings();
+    if (bright) {
+        if (!display.frontlightOn()) {
+            if (delta < 0) return;
+            ls.brightness = constrain(delta, 10, 100);  // from off: on, as far as swiped
+            display.setFrontlight(true);
+        } else if (int(ls.brightness) + delta < 10) {
+            ls.brightness = 10;
+            display.setFrontlight(false);  // swiped below the lowest: off
+        } else {
+            ls.brightness = constrain(int(ls.brightness) + delta, 10, 100);
+        }
+    } else {
+        ls.warmth = constrain(int(ls.warmth) + delta, 0, 100);
+        if (!display.frontlightOn()) display.setFrontlight(true);
+    }
+    controls.save(ls);
+    controls.apply();
+    _needsRedraw = true;
+#endif
 }
 
 void AppReader::drawMenu() {
@@ -2450,10 +2543,17 @@ void AppReader::drawMenu() {
         AppHeader::draw(display, "Reading settings", AppHeader::BACK);
 
         fonts.drawText(display, "Text size", layout.margin, layout.sizeLabelY, FONT_SIZE_BODY);
-        for (int i = 0; i < 4; i++) {
-            drawMenuButton(display, layout.sizeStep[i], SIZE_STEP_LABELS[i], false, FONT_SIZE_SUBTITLE);
+        fonts.drawTextRight(display, sizeText, w - layout.margin, layout.sizeLabelY, FONT_SIZE_BODY);
+        {
+            // A hint for new users, in the space between the label and the size.
+            static const char* const HINT = "(Tap to set slider position)";
+            const int hintX = layout.margin + fonts.getTextWidth("Text size  ", FONT_SIZE_BODY);
+            const int room = w - layout.margin - fonts.getTextWidth(sizeText, FONT_SIZE_BODY) - hintX - 10;
+            const int size = fonts.getTextWidth(HINT, FONT_SIZE_BODY) <= room ? FONT_SIZE_BODY : FONT_SIZE_SMALL;
+            if (fonts.getTextWidth(HINT, size) <= room)
+                fonts.drawText(display, HINT, hintX, layout.sizeLabelY, size);
         }
-        drawMenuValue(display, layout.sizeValue, sizeText);
+        drawSlider(display, layout.sizeSlider, _fontPx, ReaderFontSize::MIN_PX, ReaderFontSize::MAX_PX);
 
         // A line of the book's own text font at the chosen size.
         const MenuRect& box = layout.preview;
@@ -2517,13 +2617,11 @@ void AppReader::drawMenu() {
             else snprintf(brightText, sizeof(brightText), "Off");
             snprintf(warmText, sizeof(warmText), "%u%%", unsigned(ls.warmth));
             drawRowLabel(display, layout, layout.brightRowY, "Brightness");
-            drawMenuButton(display, layout.brightDown, "-", false, FONT_SIZE_SUBTITLE);
-            drawMenuButton(display, layout.brightUp, "+", false, FONT_SIZE_SUBTITLE);
-            TouchFeedback::add(layout.brightValue.x, layout.brightValue.y, layout.brightValue.w, layout.brightValue.h);
-            drawMenuValue(display, layout.brightValue, brightText);
+            const bool lit = display.frontlightOn();
+            drawSlider(display, layout.brightSlider, ls.brightness, 10, 100, lit);
+            drawMenuButton(display, layout.brightValue, brightText, !lit);
             drawRowLabel(display, layout, layout.warmRowY, "Warmth");
-            drawMenuButton(display, layout.warmDown, "-", false, FONT_SIZE_SUBTITLE);
-            drawMenuButton(display, layout.warmUp, "+", false, FONT_SIZE_SUBTITLE);
+            drawSlider(display, layout.warmSlider, ls.warmth, 0, 100, lit);
             drawMenuValue(display, layout.warmValue, warmText);
         }
 #endif

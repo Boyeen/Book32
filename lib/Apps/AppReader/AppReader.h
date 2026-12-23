@@ -168,6 +168,7 @@ private:
     void drawMenu();
     void menuTouch(uint16_t x, uint16_t y);
     void menuFontSize(int px);
+    void menuSwipe(uint16_t x, uint16_t y, int dx);  // sideways swipe on a menu row
     
     // Reading
     EpubLoader* _epubLoader;

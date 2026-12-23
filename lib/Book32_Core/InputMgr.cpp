@@ -587,7 +587,9 @@ void InputMgr::update() {
             BatteryMgr::getInstance().enterIdleSleep();
             return;
         }
-        if (event.touch) {
+        if (event.touch && (event.dx || event.dy)) {
+            if (swipeCallback) swipeCallback(event.x, event.y, event.dx, event.dy);
+        } else if (event.touch) {
             if (touchCallback) {
                 // A tap on a button: its sound (and buzz) at once, then the
                 // button darkens, then the app acts. The app's own beep for
@@ -668,6 +670,16 @@ void InputMgr::enqueueTouch(uint16_t x, uint16_t y) {
     uint8_t nextHead = (_queueHead + 1) % QUEUE_SIZE;
     if (nextHead != _queueTail) {
         _queue[_queueHead] = {INPUT_NONE, x, y, true};
+        _queueHead = nextHead;
+    }
+    portEXIT_CRITICAL(&_queueMux);
+}
+
+void InputMgr::enqueueSwipe(uint16_t x, uint16_t y, int dx, int dy) {
+    portENTER_CRITICAL(&_queueMux);
+    uint8_t nextHead = (_queueHead + 1) % QUEUE_SIZE;
+    if (nextHead != _queueTail) {
+        _queue[_queueHead] = {INPUT_NONE, x, y, true, int16_t(dx), int16_t(dy)};
         _queueHead = nextHead;
     }
     portEXIT_CRITICAL(&_queueMux);
@@ -890,10 +902,17 @@ void InputMgr::touchState(bool touching, uint16_t nativeX, uint16_t nativeY, uns
     } else if (_touchDown) {
         unsigned long held = at - _touchStartedAt;
         _touchDown = false;
-        if (_touchMoved || held >= 1200)
+        const int dx = int(_touchLastX) - int(_touchStartX), dy = int(_touchLastY) - int(_touchStartY);
+        // A sideways swipe: at least 50 px, mostly horizontal, under 3 s.
+        const bool swipe = _touchMoved && held < 3000 && abs(dx) >= 50 && abs(dx) * 2 > abs(dy) * 3;
+        if (!swipe && (_touchMoved || held >= 1200))
             Serial.printf("Touch: lift ignored (%s, held %lu ms)\n", _touchMoved ? "moved" : "long", held);
         if (int32_t(_touchStartedAt - _touchCutoff) < 0) {
-            Serial.printf("Touch: tap at %u,%u dropped (made while the screen changed)\n", _touchLastX, _touchLastY);
+            Serial.printf("Touch: touch at %u,%u dropped (made while the screen changed)\n", _touchStartX, _touchStartY);
+        } else if (swipe) {
+            BatteryMgr::getInstance().resetIdleTimer();
+            Serial.printf("Touch: swipe from %u,%u by %d,%d in %lu ms\n", _touchStartX, _touchStartY, dx, dy, held);
+            enqueueSwipe(_touchStartX, _touchStartY, dx, dy);
         } else if (!_touchMoved && held < 1200) {
             BatteryMgr::getInstance().resetIdleTimer();
             const unsigned long late = millis() - at;

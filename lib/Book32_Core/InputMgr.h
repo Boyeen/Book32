@@ -51,6 +51,12 @@ public:
     void clearCallback() { callback = nullptr; }
     void setTouchCallback(TouchCallback cb) { touchCallback = cb; }
     void clearTouchCallback() { touchCallback = nullptr; }
+    // A mostly sideways swipe on the screen: where it started and how far it
+    // went (portrait pixels; dx > 0 is to the right). Only apps that set it
+    // get swipes; otherwise a moved touch is ignored, as before.
+    using SwipeCallback = std::function<void(uint16_t x, uint16_t y, int dx, int dy)>;
+    void setSwipeCallback(SwipeCallback cb) { swipeCallback = cb; }
+    void clearSwipeCallback() { swipeCallback = nullptr; }
     // A new screen is up: drop input made while it was coming up, which was
     // aimed at the screen before (taps would land on the wrong thing).
     void dropInputBefore(unsigned long now);
@@ -129,6 +135,7 @@ private:
 #endif
     InputCallback callback;
     TouchCallback touchCallback;
+    SwipeCallback swipeCallback;
     TaskHandle_t _taskHandle = nullptr;
     bool _taskRunning = false;
 
@@ -137,6 +144,7 @@ private:
         uint16_t x;
         uint16_t y;
         bool touch;
+        int16_t dx = 0, dy = 0;  // a swipe when either is non-zero
     };
     static const uint8_t QUEUE_SIZE = 8;
     volatile uint8_t _queueHead = 0;
@@ -147,6 +155,7 @@ private:
 
     void enqueueAction(InputAction action);
     void enqueueTouch(uint16_t x, uint16_t y);
+    void enqueueSwipe(uint16_t x, uint16_t y, int dx, int dy);
     bool dequeueEvent(InputEvent& event);
     static void inputTask(void* parameter);
     void pollTouch();
