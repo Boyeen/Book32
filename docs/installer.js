@@ -2,7 +2,8 @@ const ESPTOOL_MODULE_URL = 'https://unpkg.com/esptool-js@0.6.1/bundle.js';
 // The ESP32-S31 (Metalio) needs esptool-js 0.7; the other boards keep the
 // version they were tested with.
 const ESPTOOL_S31_MODULE_URL = 'https://unpkg.com/esptool-js@0.7.1/bundle.js';
-const RELEASE_VERSION = '1.5.5';
+const RELEASE_VERSION = '1.6.0';
+const RELEASE_DATE = 'December 23, 2026';
 // Only USB serial chips found on ESP32 boards appear in the port picker:
 // Espressif native USB (Book32, LILYGO), WCH CH34x (the Sticky), Silicon
 // Labs CP210x and FTDI. Without filters Linux lists every /dev/ttyS* port.
@@ -14,39 +15,6 @@ const IS_LINUX = /Linux/.test(navigator.userAgent || '') && !/Android/.test(navi
 const APP_RECORD_SIZE = 0x1000;
 
 const profiles = {
-  book32: {
-    version: RELEASE_VERSION,
-    appRecordAddress: 0x10000 + 0x280000 - APP_RECORD_SIZE,
-    apps: ['todo', 'klipper'],
-    name: 'Book32 — 7.5 inch',
-    manifest: `manifest-update-v${RELEASE_VERSION}.json`,
-    flashSize: '16MB',
-    description: 'Single-button Book32 with the 7.5-inch e-paper display.',
-    after: 'After restart, connect to the InkDeck-Setup Wi-Fi network to configure Wi-Fi.'
-  },
-  sticky: {
-    version: RELEASE_VERSION,
-    appRecordAddress: 0x10000 + 0x400000 - APP_RECORD_SIZE,
-    apps: ['todo', 'klipper', 'inkade'],
-    name: 'Seeed Studio Sticky — 3.97 inch',
-    manifest: `manifest-sticky-update-v${RELEASE_VERSION}.json`,
-    flashSize: '32MB',
-    resetMode: 'atomic-rts',
-    description: 'Seeed Studio touch-screen reader with InkDeck installed.',
-    after: 'After restart, open Settings, tap Wi-Fi, and choose your network on the touch screen.'
-  },
-  lilygo: {
-    version: RELEASE_VERSION,
-    appRecordAddress: 0x10000 + 0x400000 - APP_RECORD_SIZE,
-    apps: ['todo', 'klipper', 'inkade'],
-    checkRevision: true,
-    detail: 'H752-01 only · GB / GBC / NES / Arduboy',
-    name: 'LILYGO T5 E-Paper S3 Pro Lite — H752-01',
-    manifest: `manifest-lilygo-update-v${RELEASE_VERSION}.json`,
-    flashSize: '16MB',
-    description: 'InkDeck for the H752-01 / Pro Lite: eReader, Todo, Klipper, Settings and Inkade for Game Boy, Game Boy Color, NES and Arduboy. No game audio. Not compatible with the older H752.',
-    after: 'If it remains in download mode, press RESET. Open Settings for Wi-Fi and frontlight brightness. Upload your own legally obtained ROMs through the Game ROMs web tab, or copy them into /roms on a FAT32 MicroSD card. Use Save & exit before removing the card. Press BOOT to wake from sleep.'
-  },
   metalio: {
     version: RELEASE_VERSION,
     chip: 'ESP32-S31',
@@ -57,14 +25,17 @@ const profiles = {
     // esptool-js's hard reset only releases RTS, which left the S31 in the
     // flasher: pulse it, as for the Sticky.
     resetMode: 'atomic-rts',
-    appRecordAddress: 0x10000 + 0x400000 - APP_RECORD_SIZE,
-    apps: ['todo', 'klipper', 'inkade', 'music'],
-    detail: 'ESP32-S31 · music player · GB / GBC / NES / Arduboy · gamepad and sound',
+    // Reading flash back stalls on its native USB: check MD5s instead.
+    md5Verify: true,
+    // This fork's layout: 6 MB app slots (partitions_16MB_metalio.csv).
+    appRecordAddress: 0x10000 + 0x600000 - APP_RECORD_SIZE,
+    apps: ['music'],
+    detail: 'ESP32-S31 · Bluetooth audio · Audiobooks · Chapters · TakeFive',
     name: 'Metalio E-INK4 Plus — 4.7 inch',
     manifest: `manifest-metalio-update-v${RELEASE_VERSION}.json`,
     flashSize: '16MB',
-    description: 'InkDeck for the Pockeink Metalio E-INK4 Plus: eReader, Todo, Klipper, Settings, a Music player for MP3s, and Inkade for Game Boy, Game Boy Color, NES and Arduboy, played with a Bluetooth LE gamepad. Music and game sound play through the speaker or Bluetooth earbuds. This replaces the stock firmware: back it up first if you may want it back.',
-    after: 'Open Settings for Wi-Fi, the front light, sound and the buttons. Pair a Bluetooth LE gamepad and Bluetooth earbuds in Settings > Bluetooth. Upload MP3 files through the Music web tab, or copy them into /music on the MicroSD card. Upload your own legally obtained ROMs through the Game ROMs web tab, or copy them into /roms on a FAT32 MicroSD card.'
+    description: 'InkDeck for the Metalio E-INK4 Plus (Boyeen fork): eReader with chapters, Audiobooks and Music in full-quality stereo over Bluetooth earbuds or the speaker, TakeFive word game, and Settings. This replaces the stock firmware or the original InkDeck: back up what you may want back.',
+    after: 'Open Settings for Wi-Fi, the front light, sound and the buttons. Pair Bluetooth earbuds or a speaker in Settings > Bluetooth. Copy audiobooks into /audiobooks and MP3s into /music on the MicroSD card, or upload music through the Music web tab.'
   }
 };
 
@@ -120,7 +91,7 @@ function selectDevice(profileId) {
   flashDescription.textContent = profile.description;
   afterFlashing.textContent = profile.after;
   document.querySelector('#release-name').textContent = `InkDeck ${profile.version}`;
-  document.querySelector('#release-status').textContent = 'Stable release · December 16, 2026';
+  document.querySelector('#release-status').textContent = `Release · ${RELEASE_DATE}`;
   document.querySelector('#release-detail').textContent = profile.detail || 'Firmware + web interface';
   flashButton.lastChild.textContent = ` Flash InkDeck ${profile.version}`;
   flashNote.textContent = profile.checkRevision ? 'Check your board revision before flashing. Back up its existing firmware/settings: this installs the InkDeck partition layout.' : "Chrome or Edge will ask you to choose the device's serial port.";
@@ -222,6 +193,40 @@ function appRecord(apps) {
   record.setUint32(12, crypto.getRandomValues(new Uint32Array(1))[0] || 1, true);
   record.setUint32(16, crc32(sector.subarray(0, 16)), true);
   return sector;
+}
+
+// MD5 (hex) of the bytes, for esptool-js to compare with the chip's own MD5
+// of what it wrote: every file is checked without reading it back over USB
+// (reading back stalled on the Metalio's native USB).
+function md5Hex(bytes) {
+  const K = new Uint32Array(64), S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  for (let i = 0; i < 64; i += 1) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32);
+  const length = bytes.length, padded = new Uint8Array(((length + 72) >>> 6) << 6);
+  padded.set(bytes);
+  padded[length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, (length * 8) >>> 0, true);
+  view.setUint32(padded.length - 4, Math.floor(length / 0x20000000), true);
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const M = new Uint32Array(16);
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    for (let i = 0; i < 16; i += 1) M[i] = view.getUint32(offset + i * 4, true);
+    let a = a0, b = b0, c = c0, d = d0;
+    for (let i = 0; i < 64; i += 1) {
+      let f, g;
+      if (i < 16) { f = (b & c) | (~b & d); g = i; }
+      else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
+      else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
+      else { f = c ^ (b | ~d); g = (7 * i) % 16; }
+      const shift = S[(i >>> 4) * 4 + (i % 4)];
+      const sum = (a + f + K[i] + M[g]) >>> 0;
+      a = d; d = c; c = b;
+      b = (b + ((sum << shift) | (sum >>> (32 - shift)))) >>> 0;
+    }
+    a0 = (a0 + a) >>> 0; b0 = (b0 + b) >>> 0; c0 = (c0 + c) >>> 0; d0 = (d0 + d) >>> 0;
+  }
+  return [a0, b0, c0, d0].map((word) => [0, 8, 16, 24]
+    .map((bit) => ((word >>> bit) & 0xff).toString(16).padStart(2, '0')).join('')).join('');
 }
 
 function bytesEqual(left, right) {
@@ -342,6 +347,7 @@ async function flashSelectedDevice() {
       flashFreq: profile.flashFreq || '80m',
       eraseAll: false,
       compress: true,
+      calculateMD5Hash: profile.md5Verify ? md5Hex : undefined,
       reportProgress(fileIndex, written, total) {
         const currentPart = parts[fileIndex];
         const currentFraction = total > 0 ? written / total : 0;
@@ -353,14 +359,20 @@ async function flashSelectedDevice() {
     setStep('write', 'done', 'System and web interface written');
     setProgress(90);
 
-    setStep('verify', 'running', 'Reading back the partition table');
     const partition = parts.find((part) => part.address === 0x8000);
     if (!partition) throw new Error('The firmware package is missing its partition table.');
+    if (profile.md5Verify) {
+      // writeFlash compared each file's MD5 with the chip's (it throws on a
+      // mismatch).
+      setStep('verify', 'done', `All ${parts.length} files checked`);
+    } else {
+    setStep('verify', 'running', 'Reading back the partition table');
     const readBack = await loader.readFlash(partition.address, partition.data.length, (_packet, progress, total) => {
       setProgress(90 + (progress / total) * 7);
     });
     if (!bytesEqual(partition.data, readBack)) throw new Error('Partition-table verification failed. Please flash again.');
     setStep('verify', 'done', 'Partition table verified');
+    }
     setProgress(97);
 
     setStep('reset', 'running', 'Restarting InkDeck');
@@ -394,4 +406,4 @@ flashButton.addEventListener('click', flashSelectedDevice);
 setBrowserSupport();
 if (IS_LINUX) document.querySelector('#linux-guide').open = true;
 const requestedHardware = new URLSearchParams(window.location.search).get('hardware');
-if (profiles[requestedHardware]) selectDevice(requestedHardware);
+selectDevice(profiles[requestedHardware] ? requestedHardware : 'metalio');  // the only device here

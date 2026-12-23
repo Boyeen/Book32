@@ -4,25 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0d1117">
-  <title>Install InkDeck</title>
+  <title>Install InkDeck for Metalio</title>
   <meta name="description" content="Install InkDeck on Book32, Seeed Studio Sticky, LILYGO T5 S3 Pro H752-01, or Metalio E-INK4 Plus directly from Chrome or Edge.">
   <link rel="icon" href="assets/book32-reader.png">
-  <link rel="stylesheet" href="installer.css?v=1.5.5">
+  <link rel="stylesheet" href="installer.css?v=1.6.0">
 </head>
 <body>
   <header class="site-header">
     <a class="brand" href="./" aria-label="InkDeck installer home">
       <img src="assets/book32-reader.png" alt="" width="44" height="44">
-      <span>InkDeck <small>by Rolohaun</small></span>
+      <span>InkDeck for Metalio <small>a fork of InkDeck by Rolohaun</small></span>
     </a>
-    <a class="source-link" href="https://github.com/rolohaun/Book32">View on GitHub</a>
+    <a class="source-link" href="https://github.com/Boyeen/Book32">View on GitHub</a>
   </header>
 
   <main>
     <section class="hero" aria-labelledby="page-title">
       <p class="eyebrow">Browser installer</p>
-      <h1 id="page-title">Put InkDeck on your reader.</h1>
-      <p>Choose your hardware, connect it over USB, and install InkDeck without any desktop tools.</p>
+      <h1 id="page-title">Put InkDeck on your Metalio.</h1>
+      <p>A Metalio E-INK4 Plus edition of InkDeck, with Bluetooth audio, Audiobooks and a Chapters list. Connect it over USB and install it without any desktop tools.</p>
       <div id="browser-support" class="support-pill" role="status">
         <span aria-hidden="true"></span>
         Checking browser compatibility…
@@ -34,46 +34,12 @@
         <div class="step-heading">
           <span class="step-number" aria-hidden="true">1</span>
           <div>
-            <p class="step-kicker">Select your device</p>
-            <h2 id="device-title">Choose your InkDeck device</h2>
+            <p class="step-kicker">Your device</p>
+            <h2 id="device-title">Metalio E-INK4 Plus</h2>
           </div>
         </div>
 
         <div class="device-grid" role="group" aria-label="InkDeck-compatible hardware">
-          <button class="choice-card device-card" type="button" data-profile="book32" aria-pressed="false">
-            <span class="card-check" aria-hidden="true">✓</span>
-            <span class="device-art" aria-hidden="true">
-              <img src="trmnl-kit-outline.svg?v=book32" alt="" width="174" height="114" loading="lazy">
-            </span>
-            <span class="card-copy">
-              <strong>Book32</strong>
-              <span>7.5-inch e-paper</span>
-              <small>Single button · 800 × 480</small>
-            </span>
-          </button>
-
-          <button class="choice-card device-card" type="button" data-profile="sticky" aria-pressed="false">
-            <span class="card-check" aria-hidden="true">✓</span>
-            <span class="device-art" aria-hidden="true">
-              <img src="sticky-outline.svg?v=clean-bezel" alt="" width="174" height="114" loading="lazy">
-            </span>
-            <span class="card-copy">
-              <strong>Seeed Studio Sticky</strong>
-              <span>3.97-inch touch e-paper</span>
-              <small>Touch + three buttons · 800 × 480</small>
-            </span>
-          </button>
-          <button class="choice-card device-card" type="button" data-profile="lilygo" aria-pressed="false">
-            <span class="card-check" aria-hidden="true">✓</span>
-            <span class="device-art" aria-hidden="true">
-              <img src="lilygo-pro-lite-outline.svg?v=side-buttons" alt="" width="174" height="114" loading="lazy">
-            </span>
-            <span class="card-copy">
-              <strong>LILYGO T5 E-Paper S3 Pro Lite</strong>
-              <span>4.7-inch parallel touch e-paper</span>
-              <small>H752-01 only · 960 × 540<br>Inkade for GB / GBC / NES</small>
-            </span>
-          </button>
           <button class="choice-card device-card" type="button" data-profile="metalio" aria-pressed="false">
             <span class="card-check" aria-hidden="true">✓</span>
             <span class="device-art" aria-hidden="true">
@@ -82,11 +48,11 @@
             <span class="card-copy">
               <strong>Metalio E-INK4 Plus</strong>
               <span>4.7-inch touch e-paper · ESP32-S31</span>
-              <small>Touch + 7 buttons · 1216 × 684<br>Speaker and Bluetooth earbuds: music player, game sound</small>
+              <small>Touch + 7 buttons · 1216 × 684<br>Speaker and Bluetooth earbuds: audiobooks and music</small>
             </span>
           </button>
         </div>
-        <p class="device-buy">Need a Metalio E-INK4 Plus? <a href="https://pockeink.com/?ref=ROLOHAUN" target="_blank" rel="noopener">Get one from Pockeink</a> and use code <strong>Rolohaun10</strong> for 10% off.</p>
+        <p class="device-buy">For other e-paper devices, see the original <a href="https://rolohaun.github.io/Book32/">InkDeck installer</a>.</p>
       </section>
 
       <section class="flow-step" aria-labelledby="firmware-title">
@@ -102,8 +68,8 @@
           <span class="card-check" aria-hidden="true">✓</span>
           <span class="release-icon" aria-hidden="true">INK</span>
           <span class="card-copy">
-            <strong id="release-name">InkDeck 1.5.5</strong>
-            <span id="release-status">Stable release for all four devices</span>
+            <strong id="release-name">InkDeck 1.6.0</strong>
+            <span id="release-status">Release</span>
             <small id="release-detail">Choose your device above to see its firmware.</small>
           </span>
           <span class="latest-badge">Latest</span>
@@ -118,30 +84,14 @@
             <h2 id="apps-title">Add apps beside the eReader</h2>
           </div>
         </div>
-        <p class="apps-intro">Leave everything unticked for a pure eReader that opens straight to your bookshelf. Tick apps to get the app menu instead. You can change this later on the device's web page.</p>
+        <p class="apps-intro">The eReader, Audiobooks, TakeFive and Settings are always installed. You can change this later on the device's web page.</p>
         <div class="app-grid" role="group" aria-label="Optional apps">
-          <label class="choice-card app-card" data-app="todo">
-            <input type="checkbox" value="1">
-            <span class="card-check" aria-hidden="true">✓</span>
-            <span class="card-copy"><strong>Todo</strong><span>A task list, edited from the web page</span></span>
-          </label>
-          <label class="choice-card app-card" data-app="klipper">
-            <input type="checkbox" value="2">
-            <span class="card-check" aria-hidden="true">✓</span>
-            <span class="card-copy"><strong>Klipper</strong><span>Your 3D printer's status at a glance</span></span>
-          </label>
-          <label class="choice-card app-card" data-app="inkade">
-            <input type="checkbox" value="4">
-            <span class="card-check" aria-hidden="true">✓</span>
-            <span class="card-copy"><strong>Inkade</strong><span>Game Boy, NES and Arduboy games</span></span>
-          </label>
-          <label class="choice-card app-card" data-app="music" hidden>
+          <label class="choice-card app-card" data-app="music">
             <input type="checkbox" value="8">
             <span class="card-check" aria-hidden="true">✓</span>
             <span class="card-copy"><strong>Music</strong><span>MP3s on the speaker or Bluetooth earbuds</span></span>
           </label>
         </div>
-        <p class="inkade-warning" role="alert"><strong>Warning: Inkade is experimental.</strong> Running games pushes the e-paper screen far harder than reading does and could damage your device. You install and use Inkade entirely at your own risk; I am not liable for any damage to your device.</p>
       </section>
 
       <section class="flow-step" aria-labelledby="flash-title">
@@ -162,7 +112,7 @@
             </div>
             <button id="flash-button" class="flash-button" type="button" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 5 14h6l-1 8 9-13h-6z"></path></svg>
-              Flash InkDeck 1.5.5
+              Flash InkDeck 1.6.0
             </button>
           </div>
           <p id="flash-note" class="flash-note">Chrome or Edge will ask you to choose the device's serial port.</p>
@@ -173,7 +123,7 @@
         <div class="progress-header">
           <div>
             <p class="step-kicker">Installation status</p>
-            <h2 id="progress-title">Installing InkDeck 1.5.5…</h2>
+            <h2 id="progress-title">Installing InkDeck 1.6.0…</h2>
           </div>
           <strong id="progress-percent">0%</strong>
         </div>
@@ -194,7 +144,7 @@
     <section class="information-grid" aria-label="Installation information">
       <article>
         <span class="info-icon" aria-hidden="true">↻</span>
-        <div><h2>Storage and backups</h2><p>Updates to the same InkDeck partition layout preserve ebook storage. Back up your data, and the stock firmware if you may want it back, before switching to InkDeck from other firmware. The SD card is not formatted.</p></div>
+        <div><h2>Storage and backups</h2><p>Updating this edition keeps your books, settings and reading progress. Coming from the stock firmware or the original InkDeck, the internal book storage is laid out differently and starts empty: books on the MicroSD card are kept, as the card is never formatted. Back up the stock firmware first if you may want it back.</p></div>
       </article>
       <article>
         <span class="info-icon" aria-hidden="true">✓</span>
@@ -243,11 +193,11 @@
   </main>
 
   <footer>
-    <span>InkDeck by Rolohaun</span>
-    <a href="https://github.com/rolohaun/Book32/blob/main/THIRD_PARTY_NOTICES.md">Licenses &amp; source notices</a>
-    <a href="https://github.com/rolohaun/Book32/issues">Report a problem</a>
+    <span>Metalio edition by Boyeen · based on <a href="https://github.com/rolohaun/Book32">InkDeck by Rolohaun</a></span>
+    <a href="https://github.com/Boyeen/Book32/blob/main/THIRD_PARTY_NOTICES.md">Licenses &amp; source notices</a>
+    <a href="https://github.com/Boyeen/Book32/issues">Report a problem</a>
   </footer>
 
-  <script type="module" src="installer.js?v=1.5.5"></script>
+  <script type="module" src="installer.js?v=1.6.0-md5"></script>
 </body>
 </html>
