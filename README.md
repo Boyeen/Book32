@@ -55,22 +55,26 @@ gamepads (and page turners) are left out, to make room for Bluetooth audio.
 
 ## Installing
 
-This fork has no browser installer or releases yet: it is built from source
-with [PlatformIO](https://platformio.org/).
+1. Open the **[InkDeck for Metalio installer](https://boyeen.github.io/Book32/)**
+   in desktop Chrome or Edge.
+2. Connect the Metalio with a USB cable that carries data.
+3. Tick **Music** if you want the music player, click **Flash InkDeck**, and
+   choose the device's serial port.
 
-1. Install InkDeck once with the original
-   [InkDeck Browser Installer](https://rolohaun.github.io/Book32/) (choose the
-   Metalio E-INK4 Plus). This sets up the device's storage.
-2. Build and upload this fork's firmware over USB:
+Updating this edition keeps your Wi-Fi settings, books and reading progress.
+Coming from the stock firmware or the original InkDeck, the internal book
+storage starts empty (books on the MicroSD card are kept: the card is never
+formatted). Installing replaces the Metalio's stock firmware; back it up first
+if you may want it back.
 
-   ```bash
-   pio run -e metalio_eink4_plus -t upload
-   ```
+Once installed, later versions can also be installed over Wi-Fi from the
+device's main menu (an Update icon appears) or its web page, from this fork's
+[releases](https://github.com/Boyeen/Book32/releases).
 
-Updating keeps your Wi-Fi settings, books and reading progress.
+**Building from source:** `pio run -e metalio_eink4_plus` with
+[PlatformIO](https://platformio.org/).
 
-The Metalio E-INK4 Plus is sold by Pockeink. Installing InkDeck replaces its
-stock firmware.
+The Metalio E-INK4 Plus is sold by Pockeink.
 
 ## First start
 
