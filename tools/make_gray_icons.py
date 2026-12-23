@@ -239,6 +239,25 @@ def update():
     return [tile(), (tray, INK), (arrow, MID)]
 
 
+def takefive():
+    # A word game's board: five tiles across, four rows; the top rows
+    # scored (solid: right spot, grey: in the word), the last ones empty.
+    layers = [tile()]
+    marks = ["IMPPI", "PIMIP", "IIIII", "     "]
+    for r, row in enumerate(marks):
+        for c, m in enumerate(row):
+            x0, y0 = 26 + c * 22, 37 + r * 22
+            box = rrect(x0, y0, x0 + 18, y0 + 18, 3)
+            if m == "I":
+                layers.append((box, INK))
+            elif m == "M":
+                layers.append((box, MID))
+            else:
+                layers.append((box, PAPER))
+                layers.append((box - rrect(x0 + 3, y0 + 3, x0 + 15, y0 + 15, 2), INK if m == "P" else MID))
+    return layers
+
+
 ICONS = [
     ("eReader", "ereader", ereader),
     ("Audiobooks", "audiobooks", audiobooks),
@@ -249,6 +268,7 @@ ICONS = [
     ("USB drive", "usb_drive", usb_drive),
     ("Inkade", "inkade", inkade),
     ("Update", "update", update),
+    ("TakeFive", "takefive", takefive),
 ]
 
 

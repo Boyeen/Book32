@@ -1,0 +1,2 @@
+# Accepted guesses the dictionary lacks, one or more per line.
+soare

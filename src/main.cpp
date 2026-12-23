@@ -42,6 +42,7 @@
 #include "S31Bluetooth.h"
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include "../Apps/AppUsbDrive/AppUsbDrive.h"
+#include "../Apps/AppTakeFive/AppTakeFive.h"
 #include "MetalioUsbDrive.h"
 #endif
 #include <esp_timer.h>
@@ -332,6 +333,7 @@ void setup() {
     });
 #endif
 #if defined(BOARD_METALIO_EINK4_PLUS)
+    appMgr.registerApp(new AppTakeFive());  // a five-letter word game
     appMgr.registerApp(new AppUsbDrive());  // copy books from a computer over USB
 #endif
     if (!selection.launcher()) appMgr.setHome(1);  // the eReader's library
