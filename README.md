@@ -1,11 +1,17 @@
 # InkDeck
 
-> **Metalio fork.** This is a modified version of
+> **Metalio only fork.** This is a modified version of
 > [rolohaun/Book32](https://github.com/rolohaun/Book32), changed from December 2026
-> for the Metalio E-Ink 4 Plus only: Bluetooth headphones from the ESP32-S31
-> itself (A2DP, with the headphones' buttons and volume), an Audiobooks app with
-> background playback, darker reader text and other Metalio fixes. The other
-> devices below are not built or tested here. Licensed, like the original, under
+> for the Metalio E-Ink 4 Plus only. 
+> - Full Stereo Bluetooth audio streaming is supported from the ESP32-S31 direct (not 16kHz limited like native Bluetooth)
+> - A2DP control with the headphones' buttons including volume 
+> - Custom Audiobooks app with background playback (for Immersive Reading?)
+> - Reader enhancements like darker reader text options, full justification
+> - Other Metalio fixes. 
+> - PLEASE NOTE Inkade and other unrelated apps have been removed to make room 
+> 
+> The other devices below are not built or tested here. 
+> Licensed, like the original, under
 > the AGPLv3 or later; see [LICENSE.md](LICENSE.md).
 
 InkDeck is firmware for ESP32-S3 and ESP32-S31 e-paper devices. It turns them into an
