@@ -36,8 +36,8 @@ with a few everyday apps, managed from a web page on your local network.
 - **TakeFive**, a five-letter word game.
 - Other Metalio fixes.
 
-The original's Inkade game player, Klipper monitor and Todo list are left out,
-to make room.
+The original's Inkade game player, Klipper monitor, Todo list and Bluetooth
+gamepads (and page turners) are left out, to make room for Bluetooth audio.
 
 ## Features
 
@@ -52,7 +52,6 @@ to make room.
 - **Web interface** for uploading books and music and changing settings.
 - **Sleep screen** showing the cover of the book you are reading, or a
   message of your choice.
-- **Bluetooth LE gamepads** for menus and the eReader.
 
 ## Installing
 
@@ -89,8 +88,7 @@ settings.
   do what you choose under **Settings > Buttons** (Home, Back, page turns,
   front light, volume and more). By default the volume buttons change the
   volume.
-- **Settings > Bluetooth** pairs Bluetooth earbuds, a Bluetooth speaker or a
-  gamepad. With earbuds connected, sound goes to them; otherwise to the
+- **Settings > Bluetooth** pairs Bluetooth earbuds or a Bluetooth speaker. With earbuds connected, sound goes to them; otherwise to the
   speaker.
 - **Audiobooks** plays the MP3 files in the MicroSD card's `/audiobooks`
   folder: each folder is a book. Playback carries on when you go back to
@@ -100,12 +98,6 @@ settings.
   and **Repeat**. Taking the earbuds out pauses the song.
 - **Settings > Light & Sound** has the front light, the touch sound's volume,
   the music volume and the vibration strength.
-
-**Bluetooth gamepad**
-
-Pair a Bluetooth LE gamepad under **Settings**, with the gamepad in its BLE
-pairing mode. Gamepads that only use Classic Bluetooth cannot connect. The
-8BitDo Ultimate 2C Wireless works in its Bluetooth mode.
 
 **PDFs and manga**
 
