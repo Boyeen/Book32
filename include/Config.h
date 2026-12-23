@@ -324,6 +324,7 @@
 #define BATTERY_EMPTY_VOLTAGE 3.00f
 #define BATTERY_FULL_VOLTAGE 4.20f
 
-// GitHub OTA Config
-#define GITHUB_REPO "rolohaun/Book32"
-#define GITHUB_USER "rolohaun"
+// GitHub OTA Config: this Metalio fork's own releases, so the update check
+// never offers the original firmware in its place.
+#define GITHUB_REPO "Boyeen/Book32"
+#define GITHUB_USER "Boyeen"
