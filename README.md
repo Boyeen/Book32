@@ -36,8 +36,8 @@ with a few everyday apps, managed from a web page on your local network.
 - **TakeFive**, a five-letter word game.
 - Other Metalio fixes.
 
-The Inkade game player and some other apps of the original are left out, to
-make room.
+The original's Inkade game player, Klipper monitor and Todo list are left out,
+to make room.
 
 ## Features
 
@@ -49,7 +49,6 @@ make room.
 - **USB drive**: shows the MicroSD card on a computer, to copy books and
   audiobooks without taking the card out.
 - **TakeFive** word game.
-- **Klipper monitor** for 3D printers on your network, and a **Todo list**.
 - **Web interface** for uploading books and music and changing settings.
 - **Sleep screen** showing the cover of the book you are reading, or a
   message of your choice.
@@ -125,8 +124,8 @@ if its pages are plain JPEG or PNG.
 
 InkDeck was created by [rolohaun](https://github.com/rolohaun/Book32); see the
 original for the other devices it supports (Book32, Seeed Studio Sticky,
-LILYGO T5 and a Raspberry Pi edition), the Inkade game player and its
-releases.
+LILYGO T5 and a Raspberry Pi edition), the Inkade game player, the Klipper
+monitor and Todo list, and its releases.
 
 ## License
 
