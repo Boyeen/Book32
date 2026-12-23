@@ -41,6 +41,9 @@ public:
     void maintain(uint32_t lastActivityMs);
     void clearScreen(uint8_t value = 0xff);
     void hibernate();
+    // Black passes of a normal (non-flashing) partial refresh; 4 by default.
+    // The reader asks for more on its pages: darker text, slightly slower turns.
+    void setPartialPasses(uint8_t passes) { _partialPasses = passes; }
     void setFrontlight(bool on);
     void setBrightness(uint8_t percent);
     // Metalio: 0 = cool LEDs only .. 50 = both at full share .. 100 = warm only.
@@ -117,6 +120,7 @@ private:
     bool _videoRunning = false, _videoReset = true;
     bool _videoAvailable = false;
     bool _nesGame = false;
+    uint8_t _partialPasses = 4;
     bool _forceFull = false;  // the panel buffers hold a 4-bit image
     bool _fullDue = false;    // the next refresh(false) flashes (forceNextFull)
     uint16_t _partialsSinceFull = 0;

@@ -181,8 +181,11 @@ void LilygoDisplay::refresh(bool partial) {
     }
     _forceFull = false;
     const uint32_t started = millis();
+    const bool morePasses = partial && !_gaming && _partialPasses != 4;
+    if (morePasses) _panel.setPasses(_partialPasses, FULL_PASSES);
     int result = partial ? _panel.partialUpdate(_gaming)
                          : _panel.fullUpdate(FULL_CLEAR, false);
+    if (morePasses) _panel.setPasses(4, FULL_PASSES);
     checkResult(result);
     if (!partial) Serial.printf("LilygoDisplay: full refresh %lu ms\n", (unsigned long)(millis() - started));
 }

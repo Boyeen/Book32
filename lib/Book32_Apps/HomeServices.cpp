@@ -6,6 +6,7 @@
 #include "../../include/NetworkState.h"
 #include <WiFi.h>
 #include "../Book32_Core/GamepadMgr.h"
+#include "../Book32_Core/WifiPref.h"
 #if BOOK32_HAS_INKBOY
 #include "NetworkWork.h"
 #endif
@@ -148,11 +149,12 @@ String HomeServices::footerText() const {
         if (ip != INADDR_NONE) return ip.toString();
     }
     if (_hotspotActive) return String("Wi-Fi: ") + AP_SSID + "  ->  192.168.4.1";
+    if (!WifiPref::enabled()) return "WiFi off";
     return _wifiStarting ? "WiFi starting" : "WiFi offline";
 }
 
 void HomeServices::startHotspot() {
-    if (_hotspotActive || offlineAppActive()) return;
+    if (_hotspotActive || offlineAppActive() || !WifiPref::enabled()) return;
 
     Serial.println("Home: starting InkDeck management hotspot (offline)");
     GamepadMgr::wifiMode(WIFI_AP_STA);  // AP serves the web UI; STA stays available for joining a network
@@ -177,6 +179,10 @@ void HomeServices::stopHotspot() {
 }
 
 void HomeServices::ensureWifiAwake() {
+    if (!WifiPref::enabled()) {  // turned off in Settings > Wi-Fi
+        _wifiStarting = false;
+        return;
+    }
     if (WiFi.status() == WL_CONNECTED) {
         WebMgr::getInstance().init();
         _wifiStarting = false;

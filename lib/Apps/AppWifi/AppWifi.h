@@ -81,6 +81,8 @@ private:
     void finishScan(int count);
     void selectNetwork(int index);
     void beginConnect();
+    void setWifiOn(bool on);
+    bool _resumingSaved = false;  // rejoining the saved network after Turn on
     void returnToMenu();
     void appendKey(char key);
     void keyboardRedraw(bool textOnly);

@@ -24,6 +24,9 @@
 #include "PageFlip.h"
 #include <WiFi.h>
 #include "../../Book32_Core/GamepadMgr.h"
+#if defined(BOARD_METALIO_EINK4_PLUS)
+#include "../../Book32_Core/MetalioControls.h"
+#endif
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 #include <Fonts/FreeSans9pt7b.h>
@@ -1527,7 +1530,16 @@ void AppReader::draw() {
 #if BOOK32_HAS_TOUCH
     else if (_menuOpen) drawMenu();
 #endif
-    else drawReading();
+    else {
+#if defined(BOARD_METALIO_EINK4_PLUS)
+        // Darker text on page turns (a full refresh gives 7 black passes).
+        DisplayMgr::getInstance().getDisplay().setPartialPasses(6);
+        drawReading();
+        DisplayMgr::getInstance().getDisplay().setPartialPasses(4);
+#else
+        drawReading();
+#endif
+    }
 }
 
 void AppReader::drawLoadingScreen(const char* title, const char* status, uint8_t progress, bool fullRefresh) {
@@ -2143,11 +2155,21 @@ struct MenuRect {
     bool contains(int px, int py) const { return px >= x && px < x + w && py >= y && py < y + h; }
 };
 
+#if defined(BOARD_METALIO_EINK4_PLUS)
+constexpr bool MENU_HAS_LIGHT = true;   // brightness and warmth rows
+#else
+constexpr bool MENU_HAS_LIGHT = false;
+#endif
+
 // One layout for drawing and for touches. Everything scales with the width
-// from the Sticky's 480 pixels.
+// from the Sticky's 480 pixels. Sections with a label line above: text size,
+// font, page turn. Rows with their label on the left: alignment, full
+// refresh and (Metalio) brightness and warmth.
 struct MenuLayout {
     int margin, titleBaseline;
-    int sizeLabelY, familyLabelY, alignLabelY, turnLabelY, refreshLabelY;
+    int sizeLabelY, familyLabelY, turnLabelY;
+    int alignRowY, refreshRowY, brightRowY, warmRowY;  // inline rows: top
+    int rowH;
     MenuRect sizeStep[4];   // -5, -1, +1, +5
     MenuRect sizeValue;
     MenuRect preview;
@@ -2155,16 +2177,21 @@ struct MenuLayout {
     MenuRect align[2];      // Left, Justified
     MenuRect turn[ReaderFontSize::TURN_COUNT];
     MenuRect refreshDown, refreshValue, refreshUp;
+    MenuRect brightDown, brightValue, brightUp;
+    MenuRect warmDown, warmValue, warmUp;
     MenuRect library, resume;
 
     MenuLayout(int w, int h) {
         auto u = [w](int value) { return (value * w) / 480; };
         margin = u(24);
         const int gap = u(12);
-        const int rowH = u(62);
+        rowH = u(MENU_HAS_LIGHT ? 56 : 62);
         const int labelH = u(30);
-        const int sectionGap = u(16);
+        const int sectionGap = u(14);
         const int inner = w - margin * 2;
+        const int labelW = u(150);              // inline rows: the label's column
+        const int ctlX = margin + labelW, ctlW = inner - labelW;
+        const int smallW = u(72);
         int y = u(18);
         titleBaseline = y + u(34);
         y += u(64);
@@ -2183,22 +2210,21 @@ struct MenuLayout {
             x += stepW + gap;
         }
         y += rowH + gap;
-        preview = {margin, y, inner, u(112)};
+        preview = {margin, y, inner, u(84)};
         y += preview.h + sectionGap;
 
         // Font
         familyLabelY = y + labelH - u(8);
         y += labelH;
-        const int halfW = (inner - gap) / 2;
         const int quarterW = (inner - gap * 3) / 4;
         for (int i = 0; i < 4; i++) family[i] = {margin + (quarterW + gap) * i, y, i == 3 ? inner - (quarterW + gap) * 3 : quarterW, rowH};
         y += rowH + sectionGap;
 
-        // Text alignment
-        alignLabelY = y + labelH - u(8);
-        y += labelH;
-        align[0] = {margin, y, halfW, rowH};
-        align[1] = {margin + halfW + gap, y, inner - halfW - gap, rowH};
+        // Alignment, label on the left
+        alignRowY = y;
+        const int alignW = (ctlW - gap) / 2;
+        align[0] = {ctlX, y, alignW, rowH};
+        align[1] = {ctlX + alignW + gap, y, ctlW - alignW - gap, rowH};
         y += rowH + sectionGap;
 
         // Page turn
@@ -2211,19 +2237,36 @@ struct MenuLayout {
         }
         y += rowH + sectionGap;
 
-        // Full refresh
-        refreshLabelY = y + labelH - u(8);
-        y += labelH;
-        const int smallW = u(96);
-        refreshDown = {margin, y, smallW, rowH};
-        refreshUp = {w - margin - smallW, y, smallW, rowH};
-        refreshValue = {margin + smallW + gap, y, inner - (smallW + gap) * 2, rowH};
+        // - value + rows, label on the left
+        auto stepper = [&](int& rowY, MenuRect& down, MenuRect& value, MenuRect& up) {
+            rowY = y;
+            down = {ctlX, y, smallW, rowH};
+            up = {w - margin - smallW, y, smallW, rowH};
+            value = {ctlX + smallW + gap, y, ctlW - (smallW + gap) * 2, rowH};
+            y += rowH + gap;
+        };
+        stepper(refreshRowY, refreshDown, refreshValue, refreshUp);
+        if (MENU_HAS_LIGHT) {
+            y += sectionGap - gap;
+            stepper(brightRowY, brightDown, brightValue, brightUp);
+            stepper(warmRowY, warmDown, warmValue, warmUp);
+        } else {
+            brightRowY = warmRowY = -1;
+        }
 
+        const int halfW = (inner - gap) / 2;
         const int bottomY = h - margin - rowH;
         library = {margin, bottomY, halfW, rowH};
         resume = {margin + halfW + gap, bottomY, inner - halfW - gap, rowH};
     }
 };
+
+// A label on the left of an inline row, centred on the row.
+void drawRowLabel(Book32Display& display, const MenuLayout& layout, int rowY, const char* label) {
+    FontMgr& fonts = FontMgr::getInstance();
+    const int baseline = rowY + layout.rowH / 2 + fonts.getTextHeight(FONT_SIZE_BODY) / 3;
+    fonts.drawText(display, label, layout.margin, baseline, FONT_SIZE_BODY);
+}
 
 void drawMenuButton(Book32Display& display, const MenuRect& r, const char* label, bool selected,
                     int fontSize = FONT_SIZE_BODY) {
@@ -2340,6 +2383,41 @@ void AppReader::menuTouch(uint16_t x, uint16_t y) {
         _needsRedraw = true;
         return;
     }
+#if defined(BOARD_METALIO_EINK4_PLUS)
+    {
+        // Front light: saved with the Settings page's light settings. Below
+        // 10% brightness the light goes off; + from off turns it on at 10%.
+        auto& controls = MetalioControls::instance();
+        auto& display = DisplayMgr::getInstance().getDisplay();
+        MetalioControls::Settings ls = controls.settings();
+        const bool on = display.frontlightOn();
+        bool changed = false;
+        if (layout.brightDown.contains(x, y)) {
+            if (!on) return;
+            if (ls.brightness <= 10) display.setFrontlight(false);
+            else ls.brightness = constrain(int(ls.brightness) - (ls.brightness <= 20 ? 5 : 10), 10, 100);
+            changed = true;
+        } else if (layout.brightUp.contains(x, y)) {
+            if (!on) { ls.brightness = 10; display.setFrontlight(true); }
+            else ls.brightness = constrain(int(ls.brightness) + (ls.brightness < 20 ? 5 : 10), 10, 100);
+            changed = true;
+        } else if (layout.brightValue.contains(x, y)) {
+            display.setFrontlight(!on);
+            changed = true;
+        } else if (layout.warmDown.contains(x, y) || layout.warmUp.contains(x, y)) {
+            const int step = layout.warmUp.contains(x, y) ? 10 : -10;
+            ls.warmth = constrain(int(ls.warmth) + step, 0, 100);
+            if (!on) display.setFrontlight(true);
+            changed = true;
+        }
+        if (changed) {
+            controls.save(ls);
+            controls.apply();
+            _needsRedraw = true;
+            return;
+        }
+    }
+#endif
     if (layout.library.contains(x, y)) {
         SoundMgr::getInstance().beep();
         closeMenu();
@@ -2360,7 +2438,7 @@ void AppReader::drawMenu() {
     char sizeText[16];
     snprintf(sizeText, sizeof(sizeText), "%d px", _fontPx);
     char refreshText[24];
-    snprintf(refreshText, sizeof(refreshText), _refreshEveryNPages == 1 ? "every page" : "every %d pages",
+    snprintf(refreshText, sizeof(refreshText), _refreshEveryNPages == 1 ? "1 page" : "%d pages",
              _refreshEveryNPages);
 
     display.setPartialWindow(0, 0, w, h);
@@ -2414,7 +2492,7 @@ void AppReader::drawMenu() {
             drawMenuButton(display, layout.family[i], FAMILY_LABELS[i], selected, fits ? FONT_SIZE_BODY : FONT_SIZE_SMALL);
         }
 
-        fonts.drawText(display, "Text alignment", layout.margin, layout.alignLabelY, FONT_SIZE_BODY);
+        drawRowLabel(display, layout, layout.alignRowY, "Alignment");
         drawMenuButton(display, layout.align[0], "Left", !_justify);
         drawMenuButton(display, layout.align[1], "Justified", _justify);
 
@@ -2427,10 +2505,28 @@ void AppReader::drawMenu() {
                            fits ? FONT_SIZE_BODY : FONT_SIZE_SMALL);
         }
 
-        fonts.drawText(display, "Full refresh", layout.margin, layout.refreshLabelY, FONT_SIZE_BODY);
+        drawRowLabel(display, layout, layout.refreshRowY, "Full refresh");
         drawMenuButton(display, layout.refreshDown, "-", false, FONT_SIZE_SUBTITLE);
         drawMenuButton(display, layout.refreshUp, "+", false, FONT_SIZE_SUBTITLE);
         drawMenuValue(display, layout.refreshValue, refreshText);
+#if defined(BOARD_METALIO_EINK4_PLUS)
+        {
+            const MetalioControls::Settings ls = MetalioControls::instance().settings();
+            char brightText[12], warmText[12];
+            if (display.frontlightOn()) snprintf(brightText, sizeof(brightText), "%u%%", unsigned(ls.brightness));
+            else snprintf(brightText, sizeof(brightText), "Off");
+            snprintf(warmText, sizeof(warmText), "%u%%", unsigned(ls.warmth));
+            drawRowLabel(display, layout, layout.brightRowY, "Brightness");
+            drawMenuButton(display, layout.brightDown, "-", false, FONT_SIZE_SUBTITLE);
+            drawMenuButton(display, layout.brightUp, "+", false, FONT_SIZE_SUBTITLE);
+            TouchFeedback::add(layout.brightValue.x, layout.brightValue.y, layout.brightValue.w, layout.brightValue.h);
+            drawMenuValue(display, layout.brightValue, brightText);
+            drawRowLabel(display, layout, layout.warmRowY, "Warmth");
+            drawMenuButton(display, layout.warmDown, "-", false, FONT_SIZE_SUBTITLE);
+            drawMenuButton(display, layout.warmUp, "+", false, FONT_SIZE_SUBTITLE);
+            drawMenuValue(display, layout.warmValue, warmText);
+        }
+#endif
 
         drawMenuButton(display, layout.library, "Library", false);
         drawMenuButton(display, layout.resume, "Back to book", true);

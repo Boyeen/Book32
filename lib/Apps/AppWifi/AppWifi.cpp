@@ -21,6 +21,7 @@
 #include <algorithm>
 #include "LilygoControls.h"
 #include "../../Book32_Core/GamepadMgr.h"
+#include "../../Book32_Core/WifiPref.h"
 #include "../../Book32_Core/UiScale.h"
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include "../../Book32_Core/MetalioControls.h"
@@ -275,8 +276,9 @@ void AppWifi::stop() {
     _scanning = false;
     if (_connecting) {
         WiFi.setAutoReconnect(false);
-        WiFi.disconnect(false, true);
+        WiFi.disconnect(false, !_resumingSaved);  // keep the saved network
         _connecting = false;
+        _resumingSaved = false;
     }
     InputMgr::getInstance().clearCallback();
     InputMgr::getInstance().clearTouchCallback();
@@ -451,6 +453,16 @@ void AppWifi::saveDisplayRotation() {
 void AppWifi::startScan() {
     if (_connecting) return;
     _view = NETWORK_LIST;
+    if (!WifiPref::enabled()) {
+        _scanning = false;
+        _networks.clear();
+        _page = 0;
+        _status = "Wi-Fi is off. Tap Turn on to connect.";
+        _fullRefresh = true;
+        _passwordOnlyRedraw = false;
+        _needsRedraw = true;
+        return;
+    }
     esp_wifi_scan_stop();
     WiFi.scanDelete();
     if (WiFi.status() != WL_CONNECTED) {
@@ -496,6 +508,46 @@ void AppWifi::finishScan(int count) {
     Serial.printf("Wi-Fi app found %d unique networks\n", static_cast<int>(_networks.size()));
     _fullRefresh = true;
     _passwordOnlyRedraw = false;
+    _needsRedraw = true;
+}
+
+// Settings > Wi-Fi's on/off switch. Off powers the radio down and keeps the
+// saved network; on rejoins it (or scans when none is saved).
+void AppWifi::setWifiOn(bool on) {
+    WifiPref::setEnabled(on);
+    _networks.clear();
+    _page = 0;
+    if (!on) {
+        esp_wifi_scan_stop();
+        WiFi.scanDelete();
+        _scanning = false;
+        _connecting = false;
+        _resumingSaved = false;
+        WebMgr::getInstance().stop();
+        WiFi.setAutoReconnect(false);
+        WiFi.disconnect(false, false);
+        WiFi.mode(WIFI_OFF);
+        Serial.println("Wi-Fi app: Wi-Fi turned off");
+        startScan();  // shows the off page
+        _status = "Wi-Fi off. The web page is unavailable.";
+        return;
+    }
+    GamepadMgr::wifiMode(WIFI_STA);
+    wifi_config_t conf = {};
+    esp_wifi_get_config(WIFI_IF_STA, &conf);
+    const String saved = reinterpret_cast<const char*>(conf.sta.ssid);
+    Serial.printf("Wi-Fi app: Wi-Fi turned on (saved network \"%s\")\n", saved.c_str());
+    if (!saved.length()) {
+        startScan();
+        return;
+    }
+    WiFi.begin();
+    _selectedSsid = saved;
+    _connecting = true;
+    _resumingSaved = true;
+    _connectStarted = millis();
+    _status = String("Connecting to ") + saved + "...";
+    _fullRefresh = false;
     _needsRedraw = true;
 }
 
@@ -855,6 +907,12 @@ void AppWifi::handleTouch(uint16_t x, uint16_t y) {
             showSettingsHome();
             return;
         }
+        if (y >= RESCAN_TOP && y < RESCAN_TOP + RESCAN_H && x < SCREEN_WIDTH / 2) {
+            SoundMgr::getInstance().beep();
+            setWifiOn(!WifiPref::enabled());
+            return;
+        }
+        if (!WifiPref::enabled()) return;
         if (y >= RESCAN_TOP && y < RESCAN_TOP + RESCAN_H && x >= SCREEN_WIDTH / 2) {
             SoundMgr::getInstance().beep();
             startScan();
@@ -1264,6 +1322,7 @@ void AppWifi::update() {
     if (_connecting) {
         if (WiFi.status() == WL_CONNECTED) {
             _connecting = false;
+            _resumingSaved = false;
             _view = CONNECTION_RESULT;
             _status = String("Connected to ") + WiFi.SSID();
             WiFi.setAutoReconnect(true);
@@ -1271,6 +1330,14 @@ void AppWifi::update() {
             Serial.printf("Wi-Fi app connected to %s at %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
             _fullRefresh = true;
             _needsRedraw = true;
+        } else if (now - _connectStarted >= CONNECT_TIMEOUT_MS && _resumingSaved) {
+            // The saved network is out of range: keep it, show what is near.
+            _connecting = false;
+            _resumingSaved = false;
+            WiFi.setAutoReconnect(false);
+            WiFi.disconnect(false, false);
+            Serial.println("Wi-Fi app: saved network did not answer; scanning");
+            startScan();
         } else if (now - _connectStarted >= CONNECT_TIMEOUT_MS) {
             _connecting = false;
             WiFi.setAutoReconnect(false);
@@ -1309,9 +1376,10 @@ void AppWifi::drawSettingsHome() {
     else display.setPartialWindow(0, 0, display.width(), display.height());
     _fullRefresh = false;
 
-    String wifiValue = WiFi.status() == WL_CONNECTED
+    String wifiValue = !WifiPref::enabled() ? String("Off - saves power")
+                       : WiFi.status() == WL_CONNECTED
                            ? String("Connected: ") + WiFi.SSID()
-                           : "Choose a wireless network";
+                           : String("Choose a wireless network");
     String timeoutValue = sleepTimeoutLabel(_sleepTimeoutMinutes);
     String fontValue = String(_fontSizePt) + " px";
     int footerItems = (_showChapter ? 1 : 0) + (_showPageNumber ? 1 : 0) +
@@ -1682,7 +1750,10 @@ void AppWifi::drawNetworkList() {
     do {
         display.fillScreen(GxEPD_WHITE);
         drawPageHeader(display, fontMgr, "Wi-Fi Setup", AppHeader::BACK);
-        drawCenteredButton(display, fontMgr, UX(250), RESCAN_TOP, UX(220), RESCAN_H, _scanning ? "Scanning..." : "Rescan");
+        const bool wifiOn = WifiPref::enabled();
+        drawCenteredButton(display, fontMgr, UX(10), RESCAN_TOP, UX(220), RESCAN_H, wifiOn ? "Turn off" : "Turn on", !wifiOn);
+        if (wifiOn)
+            drawCenteredButton(display, fontMgr, UX(250), RESCAN_TOP, UX(220), RESCAN_H, _scanning ? "Scanning..." : "Rescan");
         String status = fittedText(fontMgr, _status, display.width() - UX(30), F_SMALL);
         fontMgr.drawTextCentered(display, status.c_str(), UY(145), F_SMALL, GxEPD_BLACK);
 

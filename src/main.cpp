@@ -50,6 +50,7 @@
 #include "../Apps/AppWifi/AppWifi.h"
 #endif
 #include <WiFiManager.h>
+#include "WifiPref.h"
 #include <driver/gpio.h>
 #include <esp_sleep.h>
 
@@ -65,6 +66,12 @@ static void networkStartupWork(void* parameter) {
 #if BOOK32_HAS_TOUCH
     // Sticky performs all first-time setup on its own touch screen. At boot,
     // only try credentials already saved by the Wi-Fi app.
+    if (!WifiPref::enabled()) {
+        // Turned off in Settings > Wi-Fi: keep the radio down.
+        Serial.println("Wi-Fi is turned off in Settings; staying offline");
+        gNetworkStartupInProgress = false;
+        return;
+    }
     WiFi.mode(WIFI_STA);
     WiFi.begin();
     int attempts = 0;
