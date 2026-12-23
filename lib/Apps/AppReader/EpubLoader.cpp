@@ -415,6 +415,9 @@ private:
     String _tag;
     bool _inTag = false;
     bool _nextBlockStart = true;
+    // The pending break is more than a paragraph boundary (<br>, a heading,
+    // an image, a list item): never joined to the text before it.
+    bool _hardBreak = true;
     bool _listItem = false;
     int _indent = 0;
     TextAlign _align = ALIGN_LEFT;
@@ -489,8 +492,17 @@ private:
         node.textNode.isListItem = _listItem;
         node.textNode.isBlockStart = _nextBlockStart;
         node.textNode.indent = _indent;
+        // Books converted from PDF end a paragraph at every printed page:
+        // "...clashed in the financiers'</p><p>rooms and in the...". A
+        // paragraph of body text that starts in lower case continues the one
+        // before it, when only a paragraph boundary lies between them.
+        if (_nextBlockStart && !_hardBreak && !_listItem && islower(static_cast<unsigned char>(clean[0])) &&
+            node.textNode.style == STYLE_NORMAL && !_nodes.empty() && _nodes.back().type == CONTENT_TEXT &&
+            _nodes.back().textNode.style == STYLE_NORMAL && !_nodes.back().textNode.isListItem)
+            node.textNode.isBlockStart = false;
         _nodes.push_back(std::move(node));
         _nextBlockStart = false;
+        _hardBreak = false;
         _listItem = false;
     }
 
@@ -574,7 +586,7 @@ private:
         if (name == "svg") {
             if (closing) _svgDepth = max(0, _svgDepth - 1);
             else if (!selfClosing) _svgDepth++;
-            _nextBlockStart = true;
+            _nextBlockStart = _hardBreak = true;
             return;
         }
 
@@ -609,13 +621,13 @@ private:
                 parseImageLength(styleHeight, node.imageNode.requestedHeight, node.imageNode.heightPercent);
             }
             _nodes.push_back(std::move(node));
-            _nextBlockStart = true;
+            _nextBlockStart = _hardBreak = true;
             _listItem = false;
             return;
         }
 
         if (name == "br") {
-            _nextBlockStart = true;
+            _nextBlockStart = _hardBreak = true;
             return;
         }
         if (name == "b" || name == "strong") {
@@ -630,11 +642,11 @@ private:
         if (name.length() == 2 && name[0] == 'h' && name[1] >= '1' && name[1] <= '6') {
             if (closing) {
                 popStyle();
-                _nextBlockStart = true;
+                _nextBlockStart = _hardBreak = true;
             } else {
                 int level = name[1] - '0';
                 pushStyle(level == 1 ? STYLE_HEADER1 : level == 2 ? STYLE_HEADER2 : level == 3 ? STYLE_HEADER3 : STYLE_HEADER4);
-                _nextBlockStart = true;
+                _nextBlockStart = _hardBreak = true;
             }
             return;
         }
@@ -669,11 +681,11 @@ private:
 
         if (name == "li") {
             _listItem = !closing;
-            _nextBlockStart = true;
+            _nextBlockStart = _hardBreak = true;
             return;
         }
         if (name == "tr") {
-            _nextBlockStart = true;
+            _nextBlockStart = _hardBreak = true;
             return;
         }
     }

@@ -458,7 +458,11 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
             };
             _renderedImages.push_back(rendered);
             if (draw) drawImage(display, rendered);
-            y += requiredHeight;
+            // y is the next line's baseline: leave room above it for the
+            // letters, or the line is drawn over the image's bottom edge
+            // (a cover over "Dear Reader", a chapter ornament's dark band
+            // through the first line).
+            y += requiredHeight + (_lineHeight * 3) / 4;
             currentX = x_margin;
         }
         currentNode++;

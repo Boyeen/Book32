@@ -6,7 +6,7 @@ namespace {
 
 static const char* CACHE_PATH = "/reader_pages.bin";
 static const uint32_t CACHE_MAGIC = 0x50323342;  // B32P
-static const uint16_t CACHE_VERSION = 2;
+static const uint16_t CACHE_VERSION = 3;  // 3: paragraphs split by PDF conversion are joined
 static const uint16_t RECORD_COMPLETE = 0x0001;
 
 struct __attribute__((packed)) CacheHeader {
