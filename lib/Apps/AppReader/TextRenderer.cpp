@@ -60,6 +60,14 @@ void TextRenderer::setFontFamily(bool useOpenSans) {
     calculateDimensions();
 }
 
+void TextRenderer::fontsChanged() {
+    // Rebuilt fonts can land at the old addresses: forget the cached widths.
+    _lastGFXFont = nullptr;
+    memset(_gfxCharWidths, 0, sizeof(_gfxCharWidths));
+    clearCache();
+    calculateDimensions();
+}
+
 void TextRenderer::setJustify(bool justify) {
     if (_justify == justify) return;
     _justify = justify;

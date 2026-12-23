@@ -147,6 +147,7 @@ private:
     uint8_t _pageTurnStyle = 0;   // ReaderFontSize::PageTurn
     int8_t _turnDirection = 0;    // +1 next, -1 previous: the turn being drawn
     bool _useOpenSans;        // False uses the original FreeSans reader font
+    uint8_t _textWeight = 0;  // Open Sans weight, ReaderFonts::setWeight ("textWeight")
     bool _justify = false;    // Full justification ("justify" in reader_config.json)
     bool _showChapter;
     bool _showPageNumber;

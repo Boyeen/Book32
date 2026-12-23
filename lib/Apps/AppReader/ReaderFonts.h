@@ -23,6 +23,13 @@ bool exactSize(bool openSans, int px);
 // get() is only good while this stays the same.
 uint32_t generation();
 
+// Open Sans stroke weight: 0 as designed, 1 darker, 2 darkest (the outlines
+// are thickened before rasterizing, so every size is built on the device).
+// A change frees the rasterized fonts.
+constexpr int WEIGHT_COUNT = 3;
+void setWeight(int weight);
+int weight();
+
 // Frees the rasterized fonts (the reader calls this when a book closes).
 void release();
 

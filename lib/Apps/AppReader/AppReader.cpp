@@ -440,6 +440,7 @@ void AppReader::loadSettings() {
             const char* fontFamily = doc["fontFamily"] | READER_FONT_FAMILY_DEFAULT;
             _useOpenSans = strcmp(fontFamily, "openSans") == 0;
             _justify = doc["justify"] | false;
+            _textWeight = constrain(int(doc["textWeight"] | 0), 0, ReaderFonts::WEIGHT_COUNT - 1);
             _showChapter = doc["showChapter"] | true;
             _showPageNumber = doc["showPageNumber"] | true;
             _showReadingPercentage = doc["showReadingPercentage"] | true;
@@ -450,6 +451,10 @@ void AppReader::loadSettings() {
         file.close();
     }
     // No config file is fine - just use defaults
+    if (ReaderFonts::weight() != _textWeight) {
+        ReaderFonts::setWeight(_textWeight);
+        if (_textRenderer) _textRenderer->fontsChanged();
+    }
 }
 
 // Writes the settings the in-book menu changes, keeping everything else in
@@ -466,6 +471,7 @@ void AppReader::saveSettings() {
     doc["fontPx"] = _fontPx;
     doc["fontFamily"] = _useOpenSans ? "openSans" : "native";
     doc["justify"] = _justify;
+    doc["textWeight"] = _textWeight;
     doc["refreshFrequency"] = _refreshEveryNPages;
     doc["pageTurn"] = ReaderFontSize::pageTurnKey(_pageTurnStyle);
     File file = EbookFS.open("/reader_config.json", FILE_WRITE);
@@ -2057,6 +2063,7 @@ uint32_t AppReader::readerLayoutKey() const {
         static_cast<uint32_t>(_fontPx),
         static_cast<uint32_t>(_useOpenSans ? 1 : 0),
         static_cast<uint32_t>(_justify ? 1 : 0),
+        static_cast<uint32_t>(_textWeight),
         static_cast<uint32_t>(display.width()),
         static_cast<uint32_t>(display.height())
     };
@@ -2144,7 +2151,7 @@ struct MenuLayout {
     MenuRect sizeStep[4];   // -5, -1, +1, +5
     MenuRect sizeValue;
     MenuRect preview;
-    MenuRect family[2];     // Open Sans, FreeSans
+    MenuRect family[4];     // Open Sans, Darker, Darkest (Open Sans weights), FreeSans
     MenuRect align[2];      // Left, Justified
     MenuRect turn[ReaderFontSize::TURN_COUNT];
     MenuRect refreshDown, refreshValue, refreshUp;
@@ -2183,8 +2190,8 @@ struct MenuLayout {
         familyLabelY = y + labelH - u(8);
         y += labelH;
         const int halfW = (inner - gap) / 2;
-        family[0] = {margin, y, halfW, rowH};
-        family[1] = {margin + halfW + gap, y, inner - halfW - gap, rowH};
+        const int quarterW = (inner - gap * 3) / 4;
+        for (int i = 0; i < 4; i++) family[i] = {margin + (quarterW + gap) * i, y, i == 3 ? inner - (quarterW + gap) * 3 : quarterW, rowH};
         y += rowH + sectionGap;
 
         // Text alignment
@@ -2290,12 +2297,18 @@ void AppReader::menuTouch(uint16_t x, uint16_t y) {
             return;
         }
     }
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 4; i++) {
         if (!layout.family[i].contains(x, y)) continue;
-        const bool openSans = i == 0;
-        if (openSans == _useOpenSans) return;
+        const bool openSans = i < 3;
+        const uint8_t weight = openSans ? uint8_t(i) : _textWeight;  // FreeSans keeps the Open Sans weight
+        if (openSans == _useOpenSans && weight == _textWeight) return;
         _useOpenSans = openSans;
         if (_textRenderer) _textRenderer->setFontFamily(openSans);
+        if (weight != _textWeight) {
+            _textWeight = weight;
+            ReaderFonts::setWeight(weight);
+            if (_textRenderer) _textRenderer->fontsChanged();
+        }
         _menuLayoutChanged = true;
         _needsRedraw = true;
         return;
@@ -2394,8 +2407,12 @@ void AppReader::drawMenu() {
                                                   : "Font (FreeSans: 18, 24 or 35 px)");
         fonts.drawText(display, familyLabel, layout.margin,
                        layout.familyLabelY, FONT_SIZE_BODY);
-        drawMenuButton(display, layout.family[0], "Open Sans", _useOpenSans);
-        drawMenuButton(display, layout.family[1], "FreeSans", !_useOpenSans);
+        static const char* const FAMILY_LABELS[4] = {"Open Sans", "Darker", "Darkest", "FreeSans"};
+        for (int i = 0; i < 4; i++) {
+            const bool selected = i == 3 ? !_useOpenSans : (_useOpenSans && _textWeight == i);
+            const bool fits = fonts.getTextWidth(FAMILY_LABELS[i], FONT_SIZE_BODY) <= layout.family[i].w - 12;
+            drawMenuButton(display, layout.family[i], FAMILY_LABELS[i], selected, fits ? FONT_SIZE_BODY : FONT_SIZE_SMALL);
+        }
 
         fonts.drawText(display, "Text alignment", layout.margin, layout.alignLabelY, FONT_SIZE_BODY);
         drawMenuButton(display, layout.align[0], "Left", !_justify);

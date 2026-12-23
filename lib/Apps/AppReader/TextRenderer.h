@@ -47,6 +47,7 @@ public:
     void setFontSize(int size);
     int getFontSize() const { return _fontSize; }
     void setFontFamily(bool useOpenSans);
+    void fontsChanged();  // ReaderFonts rebuilt (weight change)
     // Full justification: wrapped lines of body paragraphs are spread to the
     // right margin. Line breaks (and so page breaks) are the same either way.
     void setJustify(bool justify);

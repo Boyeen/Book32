@@ -25,6 +25,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_MODULE_H
+#include FT_OUTLINE_H
 
 #if BOOK32_READER_TTF_SD
 #include <vector>
@@ -45,6 +46,7 @@ namespace ReaderFonts {
 namespace {
 
 uint32_t s_generation = 0;
+int s_weight = 0;  // setWeight()
 
 struct BuiltIn {
     int px;
@@ -256,7 +258,10 @@ Cached* rasterize(bool bold, int px) {
         if (FT_Set_Pixel_Sizes(face, 0, px)) break;
 
         // About 9 bytes per square pixel of em for the 224 glyphs; leave room.
-        size_t capacity = static_cast<size_t>(px) * px * 14 + 2048;
+        // Thickened outlines: the whole stroke grows by `strength` (26.6).
+        const int weight = s_weight;
+        const FT_Pos strength = weight == 1 ? FT_Pos(px) * 64 / 30 : weight >= 2 ? FT_Pos(px) * 64 / 18 : 0;
+        size_t capacity = static_cast<size_t>(px) * px * (weight ? 17 : 14) + 2048;
         if (capacity > MAX_BITMAP_BYTES) capacity = MAX_BITMAP_BYTES;
         bitmap = static_cast<uint8_t*>(allocate(capacity));
         glyphs = static_cast<GFXglyph*>(allocate(sizeof(GFXglyph) * GLYPH_COUNT));
@@ -272,6 +277,10 @@ Cached* rasterize(bool bold, int px) {
             if (!index) continue;
             if (FT_Load_Glyph(face, index, FT_LOAD_TARGET_MONO)) continue;
             FT_GlyphSlot slot = face->glyph;
+            if (strength && slot->format == FT_GLYPH_FORMAT_OUTLINE) {
+                FT_Outline_Embolden(&slot->outline, strength);
+                slot->advance.x += strength;
+            }
             const long advance = (slot->advance.x + 32) >> 6;
             glyph.xAdvance = static_cast<uint8_t>(constrain(advance, 1L, 255L));
             if (FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL)) continue;
@@ -379,8 +388,8 @@ Cached* build(bool bold, int px) {
     }
     xSemaphoreTake(job.done, portMAX_DELAY);
     vSemaphoreDelete(job.done);
-    Serial.printf("ReaderFonts: Open Sans %s %d px %s in %lums (stack unused %u of %u)\n",
-                  bold ? "Bold" : "Regular", px, job.result ? "built" : "FAILED", millis() - startedAt,
+    Serial.printf("ReaderFonts: Open Sans %s %d px, weight %d, %s in %lums (stack unused %u of %u)\n",
+                  bold ? "Bold" : "Regular", px, s_weight, job.result ? "built" : "FAILED", millis() - startedAt,
                   static_cast<unsigned>(job.stackLeft), static_cast<unsigned>(BUILD_STACK_BYTES));
     return job.result;
 }
@@ -418,6 +427,12 @@ const GFXfont* runtimeFont(bool bold, int px) {
 
 const GFXfont* get(bool openSans, bool bold, int px) {
     const BuiltIn* table = openSans ? OPEN_SANS : FREE_SANS;
+#if BOOK32_READER_TTF
+    // A heavier weight is only made on the device, at every size.
+    if (openSans && s_weight) {
+        if (const GFXfont* font = runtimeFont(bold, px)) return font;
+    }
+#endif
     if (const GFXfont* exact = builtInExact(table, px, bold)) {
         if (openSans || bold || px != 47) return exact;
     }
@@ -445,6 +460,15 @@ bool exactSize(bool openSans, int px) {
 }
 
 uint32_t generation() { return s_generation; }
+
+void setWeight(int weight) {
+    weight = constrain(weight, 0, WEIGHT_COUNT - 1);
+    if (weight == s_weight) return;
+    release();
+    s_weight = weight;
+}
+
+int weight() { return s_weight; }
 
 void release() {
     s_generation++;
