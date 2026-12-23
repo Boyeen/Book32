@@ -88,6 +88,16 @@ String resolveZipHref(const String& documentPath, String href) {
     return normalizeZipPath(base + href);
 }
 
+// The id an href points to inside its file ("ch3.html#p316" -> "p316").
+String hrefFragment(String href) {
+    href = decodeUriEscapes(href);
+    const int hash = href.indexOf('#');
+    if (hash < 0) return "";
+    String id = href.substring(hash + 1);
+    id.trim();
+    return id;
+}
+
 void appendUtf8(String& out, uint32_t codepoint) {
     if (codepoint <= 0x7F) {
         out += static_cast<char>(codepoint);
@@ -407,8 +417,11 @@ public:
         return std::move(_nodes);
     }
 
+    std::vector<std::pair<String, int>> takeAnchors() { return std::move(_anchors); }
+
 private:
     std::vector<ContentNode> _nodes;
+    std::vector<std::pair<String, int>> _anchors;
     std::vector<TextStyle> _styles;
     std::vector<bool> _blockStylePushed;
     String _text;
@@ -571,6 +584,12 @@ private:
         if (!closing && tagIsHidden(raw)) {
             if (!selfClosing && !isVoidTag(name)) _hiddenDepth = 1;
             return;
+        }
+        if (!closing && _skipDepth == 0) {
+            // Table-of-contents targets: the node the next text or image becomes.
+            String id = attributeValue(raw, "id");
+            if (id.length() == 0 && name == "a") id = attributeValue(raw, "name");
+            if (id.length() > 0) _anchors.emplace_back(id, static_cast<int>(_nodes.size()));
         }
 
         if (_skipDepth > 0) {
@@ -798,6 +817,25 @@ void EpubLoader::close() {
 }
 
 String EpubLoader::getTitle() { return bookTitle; }
+
+std::vector<EpubLoader::TocPoint> EpubLoader::getTocPoints() const {
+    std::vector<TocPoint> points;
+    for (const TocEntry& entry : toc) {
+        if (entry.spineIndex < 0 || entry.spineIndex >= static_cast<int>(spine.size())) continue;
+        String title = entry.title;
+        title.trim();
+        if (title.length() == 0) title = "Chapter " + String(entry.spineIndex + 1);
+        points.push_back({entry.spineIndex, entry.fragment, title});
+    }
+    return points;
+}
+
+int EpubLoader::anchorNode(int section, const String& id) const {
+    if (section != _lastAnchorsSection) return -1;
+    for (const auto& anchor : _lastAnchors)
+        if (anchor.first == id) return anchor.second;
+    return -1;
+}
 int EpubLoader::getChapterCount() { return spine.size(); }
 
 std::vector<std::pair<int, String>> EpubLoader::getTableOfContents() const {
@@ -1143,6 +1181,7 @@ void EpubLoader::parseToc(const String& navPath, const String& ncxPath) {
                         TocEntry entry;
                         entry.title = title;
                         entry.href = href;
+                        entry.fragment = hrefFragment(rawHref);
                         toc.push_back(entry);
                     }
                     pos = anchorEnd + 4;
@@ -1172,6 +1211,7 @@ void EpubLoader::parseToc(const String& navPath, const String& ncxPath) {
                         TocEntry entry;
                         entry.title = title;
                         entry.href = href;
+                        entry.fragment = hrefFragment(attributeValue(contentTag, "src"));
                         toc.push_back(entry);
                     }
                 }
@@ -1411,6 +1451,7 @@ std::vector<ContentNode> EpubLoader::readRichContentFromZip(const char* path) {
     }
     zip->closeCurrentFile();
     std::vector<ContentNode> content = parser.finish();
+    _lastAnchors = parser.takeAnchors();
     for (ContentNode& node : content) {
         if (node.type != CONTENT_IMAGE) continue;
         EpubImageInfo info;
@@ -1711,5 +1752,7 @@ std::vector<ContentNode> EpubLoader::getChapterContentRich(int index) {
     String href = spine[index].href;
     String fullPath = rootDir + href;
     if(fullPath.startsWith("./")) fullPath = fullPath.substring(2);
-    return readRichContentFromZip(fullPath.c_str());
+    std::vector<ContentNode> content = readRichContentFromZip(fullPath.c_str());
+    _lastAnchorsSection = index;
+    return content;
 }

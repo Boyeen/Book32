@@ -2179,7 +2179,7 @@ struct MenuLayout {
     MenuRect refreshDown, refreshValue, refreshUp;
     MenuRect brightSlider, brightValue;  // the value: tap to turn the light on or off
     MenuRect warmSlider, warmValue;
-    MenuRect library, resume;
+    MenuRect library, chapters, resume;
 
     MenuLayout(int w, int h) {
         auto u = [w](int value) { return (value * w) / 480; };
@@ -2253,10 +2253,11 @@ struct MenuLayout {
             brightRowY = warmRowY = -1;
         }
 
-        const int halfW = (inner - gap) / 2;
+        const int thirdW = (inner - gap * 2) / 3;
         const int bottomY = h - margin - rowH;
-        library = {margin, bottomY, halfW, rowH};
-        resume = {margin + halfW + gap, bottomY, inner - halfW - gap, rowH};
+        library = {margin, bottomY, thirdW, rowH};
+        chapters = {margin + thirdW + gap, bottomY, thirdW, rowH};
+        resume = {margin + (thirdW + gap) * 2, bottomY, inner - (thirdW + gap) * 2, rowH};
     }
 };
 
@@ -2340,14 +2341,16 @@ void AppReader::openMenu() {
     _menuLayoutChanged = false;
     _menuSettingsChanged = false;
     _needsRedraw = true;
+    _chaptersOpen = false;
     InputMgr::getInstance().setSwipeCallback([this](uint16_t x, uint16_t y, int dx, int) {
-        if (_menuOpen) menuSwipe(x, y, dx);
+        if (_menuOpen && !_chaptersOpen) menuSwipe(x, y, dx);
     });
 }
 
 void AppReader::closeMenu() {
     if (!_menuOpen) return;
     _menuOpen = false;
+    _chaptersOpen = false;
     InputMgr::getInstance().clearSwipeCallback();
     if (_menuLayoutChanged || _menuSettingsChanged) saveSettings();
     // The page keeps its starting position; a new size or font only moves
@@ -2370,6 +2373,10 @@ void AppReader::menuFontSize(int px) {
 }
 
 void AppReader::menuTouch(uint16_t x, uint16_t y) {
+    if (_chaptersOpen) {
+        chaptersTouch(x, y);
+        return;
+    }
     const MenuLayout layout(SCREEN_WIDTH, SCREEN_HEIGHT);
     if (AppHeader::hit(x, y)) {
         SoundMgr::getInstance().beep();
@@ -2468,6 +2475,10 @@ void AppReader::menuTouch(uint16_t x, uint16_t y) {
         backToLibrary();
         return;
     }
+    if (layout.chapters.contains(x, y)) {
+        openChapters();
+        return;
+    }
     if (layout.resume.contains(x, y)) closeMenu();
 }
 
@@ -2521,6 +2532,10 @@ void AppReader::menuSwipe(uint16_t x, uint16_t y, int dx) {
 }
 
 void AppReader::drawMenu() {
+    if (_chaptersOpen) {
+        drawChapters();
+        return;
+    }
     Book32Display& display = DisplayMgr::getInstance().getDisplay();
     FontMgr& fonts = FontMgr::getInstance();
     const int w = display.width(), h = display.height();
@@ -2627,7 +2642,157 @@ void AppReader::drawMenu() {
 #endif
 
         drawMenuButton(display, layout.library, "Library", false);
+        drawMenuButton(display, layout.chapters, "Chapters", false);
         drawMenuButton(display, layout.resume, "Back to book", true);
+    } while (display.nextPage());
+}
+
+// --- Chapter list ---------------------------------------------------------------
+
+namespace {
+// Rows of the chapter list, and its Previous / Next buttons.
+struct ChapterLayout {
+    int margin, top, rowH, rows;
+    MenuRect prev, next;
+    ChapterLayout(int w, int h) {
+        auto u = [w](int value) { return (value * w) / 480; };
+        margin = u(16);
+        top = AppHeader::height() + u(10);
+        rowH = u(54);
+        const int buttonH = u(56), bottomY = h - u(24) - buttonH;
+        rows = max(1, (bottomY - u(10) - top) / rowH);
+        prev = {margin, bottomY, u(130), buttonH};
+        next = {w - margin - u(130), bottomY, u(130), buttonH};
+    }
+};
+}  // namespace
+
+void AppReader::openChapters() {
+    if (!_epubLoader) return;
+    const std::vector<EpubLoader::TocPoint> points = _epubLoader->getTocPoints();
+    if (points.empty()) return;  // no table of contents
+    const ChapterLayout layout(SCREEN_WIDTH, SCREEN_HEIGHT);
+    _chaptersOpen = true;
+    _chaptersPage = max(0, currentTocPoint(points)) / layout.rows;  // the page with the chapter being read
+    _needsRedraw = true;
+}
+
+// The entry being read: the last one that starts at or before the page.
+int AppReader::currentTocPoint(const std::vector<EpubLoader::TocPoint>& points) const {
+    int current = -1;
+    for (int i = 0; i < static_cast<int>(points.size()); ++i) {
+        const EpubLoader::TocPoint& p = points[i];
+        if (p.section > _currentChapter) break;
+        if (p.section == _currentChapter && p.fragment.length()) {
+            const int node = _epubLoader->anchorNode(p.section, p.fragment);
+            if (node > _currentPagePointer.nodeIndex) break;
+        }
+        current = i;
+    }
+    return current;
+}
+
+// Opens the entry's section, then goes to the page its id is on: the start of
+// a page already laid out when the id is on one (page-back then stays in
+// step), else the id itself.
+void AppReader::jumpToTocPoint(const EpubLoader::TocPoint& point) {
+    loadChapter(point.section);
+    if (_currentChapter != point.section || point.fragment.length() == 0) {
+        queueProgressSave();
+        return;
+    }
+    const int node = _epubLoader->anchorNode(point.section, point.fragment);
+    if (node > 0 && node < static_cast<int>(_currentRichContent.size())) {
+        const uint32_t target = ReaderPosition::toVisibleOffset(_currentRichContent, {node, 0});
+        const std::vector<uint32_t> pages = _pageCache.pagesForChapter(static_cast<uint16_t>(point.section));
+        const bool complete = _pageCache.isChapterComplete(static_cast<uint16_t>(point.section));
+        uint32_t start = target;
+        for (size_t i = 0; i < pages.size(); ++i) {
+            const bool hasNext = i + 1 < pages.size();
+            if (pages[i] <= target && (hasNext ? pages[i + 1] > target : complete)) start = pages[i];
+        }
+        _currentPagePointer = ReaderPosition::fromVisibleOffset(_currentRichContent, start);
+        rebuildPageHistory();
+        rememberCurrentPage();
+        _currentPageRenderValid = false;
+        _needsRedraw = true;
+    }
+    Serial.printf("Reader: chapter jump to \"%s\" (section %d, #%s)\n", point.title.c_str(), point.section,
+                  point.fragment.c_str());
+    queueProgressSave();
+}
+
+void AppReader::chaptersTouch(uint16_t x, uint16_t y) {
+    const ChapterLayout layout(SCREEN_WIDTH, SCREEN_HEIGHT);
+    if (AppHeader::hit(x, y)) {  // Back: the reading settings
+        SoundMgr::getInstance().beep();
+        _chaptersOpen = false;
+        _needsRedraw = true;
+        return;
+    }
+    const std::vector<EpubLoader::TocPoint> points = _epubLoader ? _epubLoader->getTocPoints()
+                                                                 : std::vector<EpubLoader::TocPoint>();
+    const int pageCount = max(1, (static_cast<int>(points.size()) + layout.rows - 1) / layout.rows);
+    if (layout.prev.contains(x, y)) {
+        if (_chaptersPage > 0) { --_chaptersPage; _needsRedraw = true; }
+        return;
+    }
+    if (layout.next.contains(x, y)) {
+        if (_chaptersPage + 1 < pageCount) { ++_chaptersPage; _needsRedraw = true; }
+        return;
+    }
+    if (y < layout.top || y >= layout.top + layout.rows * layout.rowH) return;
+    const int index = _chaptersPage * layout.rows + (y - layout.top) / layout.rowH;
+    if (index < 0 || index >= static_cast<int>(points.size())) return;
+    const EpubLoader::TocPoint point = points[index];
+    closeMenu();
+    jumpToTocPoint(point);
+}
+
+void AppReader::drawChapters() {
+    Book32Display& display = DisplayMgr::getInstance().getDisplay();
+    FontMgr& fonts = FontMgr::getInstance();
+    const int w = display.width(), h = display.height();
+    const ChapterLayout layout(w, h);
+    const std::vector<EpubLoader::TocPoint> points = _epubLoader->getTocPoints();
+    const int pageCount = max(1, (static_cast<int>(points.size()) + layout.rows - 1) / layout.rows);
+    _chaptersPage = constrain(_chaptersPage, 0, pageCount - 1);
+    const int current = currentTocPoint(points);
+
+    display.setPartialWindow(0, 0, w, h);
+    display.firstPage();
+    do {
+        display.fillScreen(GxEPD_WHITE);
+        display.setTextColor(GxEPD_BLACK);
+        AppHeader::draw(display, "Chapters", AppHeader::BACK);
+        const int first = _chaptersPage * layout.rows;
+        for (int row = 0; row < layout.rows && first + row < static_cast<int>(points.size()); ++row) {
+            const int i = first + row;
+            const MenuRect r(layout.margin, layout.top + row * layout.rowH, w - layout.margin * 2, layout.rowH - 6);
+            TouchFeedback::add(r.x, r.y, r.w, r.h);
+            const bool here = i == current;
+            if (here) display.fillRect(r.x, r.y, r.w, r.h, GxEPD_BLACK);
+            else display.drawFastHLine(r.x, r.y + r.h + 2, r.w, GxEPD_BLACK);
+            String title = points[i].title;
+            const int maxW = r.w - 24;
+            if (fonts.getTextWidth(title.c_str(), FONT_SIZE_BODY) > maxW) {
+                while (title.length() > 1 && fonts.getTextWidth((title + "...").c_str(), FONT_SIZE_BODY) > maxW)
+                    title.remove(title.length() - 1);
+                title += "...";
+            }
+            const int baseline = r.y + r.h / 2 + fonts.getTextHeight(FONT_SIZE_BODY) / 3;
+            fonts.drawText(display, title.c_str(), r.x + 12, baseline, FONT_SIZE_BODY,
+                           here ? GxEPD_WHITE : GxEPD_BLACK);
+        }
+        if (pageCount > 1) {
+            drawMenuButton(display, layout.prev, "Previous", false);
+            drawMenuButton(display, layout.next, "Next", false);
+            char pageText[16];
+            snprintf(pageText, sizeof(pageText), "%d / %d", _chaptersPage + 1, pageCount);
+            const MenuRect mid(layout.prev.x + layout.prev.w, layout.prev.y,
+                               layout.next.x - layout.prev.x - layout.prev.w, layout.prev.h);
+            drawMenuValue(display, mid, pageText);
+        }
     } while (display.nextPage());
 }
 

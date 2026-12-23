@@ -121,6 +121,13 @@ public:
     // section the table of contents points at, in reading order. Empty when
     // the book has no usable table of contents.
     std::vector<std::pair<int, String>> getTableOfContents() const;
+    // Every table-of-contents entry in book order, with the place it points
+    // to: a reading-order section, and an id inside it (or empty).
+    struct TocPoint { int section; String fragment; String title; };
+    std::vector<TocPoint> getTocPoints() const;
+    // The content node an id marks in the section read last (by
+    // getChapterContentRich), or -1.
+    int anchorNode(int section, const String& id) const;
     float calculateBookProgress(int index, float chapterProgress) const;
     String getChapterContent(int index);  // Legacy plain text
     std::vector<ContentNode> getChapterContentRich(int index);  // Rich formatted content
@@ -164,6 +171,7 @@ private:
     struct TocEntry {
         String title;
         String href;
+        String fragment;  // the part after '#': an id inside the file, or empty
         int spineIndex;
 
         TocEntry() : spineIndex(-1) {}
@@ -187,6 +195,8 @@ private:
     String readFileFromZip(const char* path);
     void populateSpineSizes();
     std::vector<ContentNode> readRichContentFromZip(const char* path);
+    std::vector<std::pair<String, int>> _lastAnchors;  // id -> node, section read last
+    int _lastAnchorsSection = -1;
     uint8_t* readItemBytes(const String& path, size_t& size, size_t maximumBytes = 6 * 1024 * 1024);
     uint8_t* readItemPrefix(const String& path, size_t& size, size_t maximumBytes = 128 * 1024);
     

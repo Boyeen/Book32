@@ -169,6 +169,14 @@ private:
     void menuTouch(uint16_t x, uint16_t y);
     void menuFontSize(int px);
     void menuSwipe(uint16_t x, uint16_t y, int dx);  // sideways swipe on a menu row
+    // The chapter list, a page inside the menu: the table of contents.
+    bool _chaptersOpen = false;
+    int _chaptersPage = 0;
+    void openChapters();
+    void chaptersTouch(uint16_t x, uint16_t y);
+    void drawChapters();
+    int currentTocPoint(const std::vector<EpubLoader::TocPoint>& points) const;
+    void jumpToTocPoint(const EpubLoader::TocPoint& point);
     
     // Reading
     EpubLoader* _epubLoader;
