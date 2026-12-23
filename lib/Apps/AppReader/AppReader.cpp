@@ -1274,6 +1274,13 @@ bool AppReader::loadBookProgress(const String& path, int& chapter, PagePointer& 
     globalPage = saved["globalPage"] | 1;
     hasVisibleOffset = saved.containsKey("visibleOffset") && (saved["positionVersion"] | 0) >= 3;
     visibleOffset = saved["visibleOffset"] | 0;
+    _returnChapter = saved["returnChapter"] | -1;
+    _returnOffset = saved["returnOffset"] | 0;
+    _returnGlobalPage = saved["returnPage"] | 0;
+    _returnTitle = saved["returnTitle"] | "";
+    if (_returnChapter >= 0)
+        Serial.printf("Reader: saved return point: section %d, offset %lu, page %d, \"%s\"\n", _returnChapter,
+                      (unsigned long)_returnOffset, _returnGlobalPage, _returnTitle.c_str());
     return true;
 }
 
@@ -1330,6 +1337,17 @@ void AppReader::saveReadingProgress(bool resumeOnBoot) {
     saved["bookFingerprint"] = _currentBookFingerprint;
     saved["globalPage"] = _globalPageNumber;
     saved["updatedAt"] = millis();
+    if (_returnChapter >= 0) {
+        saved["returnChapter"] = _returnChapter;
+        saved["returnOffset"] = _returnOffset;
+        saved["returnPage"] = _returnGlobalPage;
+        saved["returnTitle"] = _returnTitle;
+    } else {
+        saved.remove("returnChapter");
+        saved.remove("returnOffset");
+        saved.remove("returnPage");
+        saved.remove("returnTitle");
+    }
 #if BOOK32_HAS_PAGE_BOOKS
     }
 #endif
@@ -1369,6 +1387,7 @@ void AppReader::closeBook(bool markInactive) {
         saveReadingProgress(true);
     }
     _progressSavePending = false;
+    _returnChapter = -1;
     if (_epubLoader) { _epubLoader->close(); delete _epubLoader; _epubLoader = nullptr; }
     if (_textRenderer) { delete _textRenderer; _textRenderer = nullptr; }
     _menuOpen = false;
@@ -1445,6 +1464,8 @@ void AppReader::nextPage() {
         // Clear cache since we're moving to a new page
         _textRenderer->clearCache();
         _currentPageRenderValid = false;
+        ++_turnsSinceJump;
+        clearReturnIfPassed();
         queueProgressSave();
         _needsRedraw = true;
     } else {
@@ -1456,6 +1477,8 @@ void AppReader::nextPage() {
             _pageHistory.push_back(_currentPagePointer);
             _globalPageNumber++; // Next page in next chapter
             loadChapter(_currentChapter + 1);
+            ++_turnsSinceJump;
+            clearReturnIfPassed();
             queueProgressSave();
         }
         // If at end of book, do nothing
@@ -1910,7 +1933,14 @@ void AppReader::drawReading() {
 
         const int footerY = display.height() - 24;
         if (_showChapter) {
-            String chapterTitle = _epubLoader ? _epubLoader->getChapterTitle(_currentChapter) : "";
+            // The table-of-contents entry the page is in (a file can hold
+            // several chapters); else the file's own title.
+            String chapterTitle;
+            if (_epubLoader) {
+                const std::vector<EpubLoader::TocPoint> points = _epubLoader->getTocPoints();
+                const int here = currentTocPoint(points);
+                chapterTitle = here >= 0 ? points[here].title : _epubLoader->getChapterTitle(_currentChapter);
+            }
             if (chapterTitle.length() == 0) chapterTitle = "Chapter " + String(_currentChapter + 1);
             while (chapterTitle.length() > 0) {
                 int16_t textX, textY;
@@ -2673,53 +2703,114 @@ void AppReader::openChapters() {
     if (points.empty()) return;  // no table of contents
     const ChapterLayout layout(SCREEN_WIDTH, SCREEN_HEIGHT);
     _chaptersOpen = true;
-    _chaptersPage = max(0, currentTocPoint(points)) / layout.rows;  // the page with the chapter being read
+    const int listRows = max(1, layout.rows - (_returnChapter >= 0 ? 1 : 0));
+    _chaptersPage = max(0, currentTocPoint(points)) / listRows;  // the page with the chapter being read
     _needsRedraw = true;
 }
 
-// The entry being read: the last one that starts at or before the page.
+// The entry being read: the last one that starts on this page or before it.
+// A heading part-way down the page counts (the page shows the end of one
+// chapter and the start of the next: the reader is in the next one).
 int AppReader::currentTocPoint(const std::vector<EpubLoader::TocPoint>& points) const {
+    // Where the page ends: the first node not on it. A node the page ends
+    // inside started on it.
+    int pageEnd = _currentPagePointer.nodeIndex + 1;
+    if (_currentPageRenderValid && _currentPageRender.nextNodeIndex > _currentPagePointer.nodeIndex)
+        pageEnd = _currentPageRender.nextNodeIndex + (_currentPageRender.nextCharOffset > 0 ? 1 : 0);
     int current = -1;
     for (int i = 0; i < static_cast<int>(points.size()); ++i) {
         const EpubLoader::TocPoint& p = points[i];
         if (p.section > _currentChapter) break;
         if (p.section == _currentChapter && p.fragment.length()) {
             const int node = _epubLoader->anchorNode(p.section, p.fragment);
-            if (node > _currentPagePointer.nodeIndex) break;
+            if (node >= pageEnd) break;
         }
         current = i;
     }
     return current;
 }
 
-// Opens the entry's section, then goes to the page its id is on: the start of
-// a page already laid out when the id is on one (page-back then stays in
-// step), else the id itself.
+// Opens the entry's section and starts a page at its id.
 void AppReader::jumpToTocPoint(const EpubLoader::TocPoint& point) {
     loadChapter(point.section);
+    _returnAhead = false;
+    _turnsSinceJump = 0;  // clearReturnIfPassed() looks again from here
     if (_currentChapter != point.section || point.fragment.length() == 0) {
+        clearReturnIfPassed();
         queueProgressSave();
         return;
     }
     const int node = _epubLoader->anchorNode(point.section, point.fragment);
     if (node > 0 && node < static_cast<int>(_currentRichContent.size())) {
-        const uint32_t target = ReaderPosition::toVisibleOffset(_currentRichContent, {node, 0});
-        const std::vector<uint32_t> pages = _pageCache.pagesForChapter(static_cast<uint16_t>(point.section));
-        const bool complete = _pageCache.isChapterComplete(static_cast<uint16_t>(point.section));
-        uint32_t start = target;
-        for (size_t i = 0; i < pages.size(); ++i) {
-            const bool hasNext = i + 1 < pages.size();
-            if (pages[i] <= target && (hasNext ? pages[i + 1] > target : complete)) start = pages[i];
-        }
-        _currentPagePointer = ReaderPosition::fromVisibleOffset(_currentRichContent, start);
+        // A fresh page at the heading. (Starting the laid-out page around it
+        // showed the end of the chapter before; page-back from here may now
+        // repeat a few lines of it.)
+        _currentPagePointer = {node, 0};
         rebuildPageHistory();
         rememberCurrentPage();
         _currentPageRenderValid = false;
         _needsRedraw = true;
     }
+    clearReturnIfPassed();
     Serial.printf("Reader: chapter jump to \"%s\" (section %d, #%s)\n", point.title.c_str(), point.section,
                   point.fragment.c_str());
     queueProgressSave();
+}
+
+// The first chapter jump remembers the place being read (later jumps, while
+// looking around, keep it).
+void AppReader::setReturnPoint() {
+    if (_returnChapter >= 0 || !_epubLoader) return;
+    const std::vector<EpubLoader::TocPoint> points = _epubLoader->getTocPoints();
+    const int here = currentTocPoint(points);
+    _returnChapter = _currentChapter;
+    _returnOffset = currentVisibleOffset();
+    _returnGlobalPage = _globalPageNumber;
+    _returnTitle = here >= 0 ? points[here].title : String("Chapter ") + String(_currentChapter + 1);
+    Serial.printf("Reader: return point set: section %d, offset %lu, page %d, \"%s\" (render %s)\n",
+                  _returnChapter, (unsigned long)_returnOffset, _returnGlobalPage, _returnTitle.c_str(),
+                  _currentPageRenderValid ? "known" : "unknown");
+}
+
+// Back to where the reader was before the first chapter jump.
+void AppReader::returnToPlace() {
+    if (_returnChapter < 0 || !_epubLoader) return;
+    const int chapter = _returnChapter;
+    const uint32_t offset = _returnOffset;
+    const int page = _returnGlobalPage;
+    _returnChapter = -1;
+    if (chapter != _currentChapter || _currentRichContent.empty()) loadChapter(chapter);
+    if (_currentChapter == chapter) {
+        _currentPagePointer = ReaderPosition::fromVisibleOffset(_currentRichContent, offset);
+        rebuildPageHistory();
+        rememberCurrentPage();
+        if (page > 0) _globalPageNumber = page;
+        _currentPageRenderValid = false;
+        _needsRedraw = true;
+    }
+    Serial.printf("Reader: back to section %d offset %lu: now section %d offset %lu\n", chapter,
+                  (unsigned long)offset, _currentChapter, (unsigned long)currentVisibleOffset());
+    queueProgressSave();
+}
+
+// Reading on from before the remembered place up to it makes it the place:
+// forget it. (After a jump forward, the place stays until used.)
+void AppReader::clearReturnIfPassed() {
+    if (_returnChapter < 0) return;
+    // Five pages read on from a jump: this is the place now (the next jump
+    // remembers it instead).
+    if (_turnsSinceJump >= 5) {
+        Serial.println("Reader: return point dropped (5 pages read since the jump)");
+        _returnChapter = -1;
+        return;
+    }
+    const bool reached = _currentChapter > _returnChapter ||
+                         (_currentChapter == _returnChapter && currentVisibleOffset() >= _returnOffset);
+    if (!reached) _returnAhead = true;
+    else if (_returnAhead) {
+        Serial.println("Reader: return point dropped (read up to it)");
+        _returnChapter = -1;
+    }
 }
 
 void AppReader::chaptersTouch(uint16_t x, uint16_t y) {
@@ -2732,7 +2823,8 @@ void AppReader::chaptersTouch(uint16_t x, uint16_t y) {
     }
     const std::vector<EpubLoader::TocPoint> points = _epubLoader ? _epubLoader->getTocPoints()
                                                                  : std::vector<EpubLoader::TocPoint>();
-    const int pageCount = max(1, (static_cast<int>(points.size()) + layout.rows - 1) / layout.rows);
+    const int listRows = max(1, layout.rows - (_returnChapter >= 0 ? 1 : 0));
+    const int pageCount = max(1, (static_cast<int>(points.size()) + listRows - 1) / listRows);
     if (layout.prev.contains(x, y)) {
         if (_chaptersPage > 0) { --_chaptersPage; _needsRedraw = true; }
         return;
@@ -2742,9 +2834,19 @@ void AppReader::chaptersTouch(uint16_t x, uint16_t y) {
         return;
     }
     if (y < layout.top || y >= layout.top + layout.rows * layout.rowH) return;
-    const int index = _chaptersPage * layout.rows + (y - layout.top) / layout.rowH;
+    int row = (y - layout.top) / layout.rowH;
+    if (_returnChapter >= 0) {  // the first row: back to the place being read
+        if (row == 0) {
+            closeMenu();
+            returnToPlace();
+            return;
+        }
+        --row;
+    }
+    const int index = _chaptersPage * listRows + row;
     if (index < 0 || index >= static_cast<int>(points.size())) return;
     const EpubLoader::TocPoint point = points[index];
+    setReturnPoint();  // before the menu closes: the page's layout is still known
     closeMenu();
     jumpToTocPoint(point);
 }
@@ -2755,7 +2857,9 @@ void AppReader::drawChapters() {
     const int w = display.width(), h = display.height();
     const ChapterLayout layout(w, h);
     const std::vector<EpubLoader::TocPoint> points = _epubLoader->getTocPoints();
-    const int pageCount = max(1, (static_cast<int>(points.size()) + layout.rows - 1) / layout.rows);
+    const bool canReturn = _returnChapter >= 0;
+    const int listRows = max(1, layout.rows - (canReturn ? 1 : 0));
+    const int pageCount = max(1, (static_cast<int>(points.size()) + listRows - 1) / listRows);
     _chaptersPage = constrain(_chaptersPage, 0, pageCount - 1);
     const int current = currentTocPoint(points);
 
@@ -2765,10 +2869,21 @@ void AppReader::drawChapters() {
         display.fillScreen(GxEPD_WHITE);
         display.setTextColor(GxEPD_BLACK);
         AppHeader::draw(display, "Chapters", AppHeader::BACK);
-        const int first = _chaptersPage * layout.rows;
-        for (int row = 0; row < layout.rows && first + row < static_cast<int>(points.size()); ++row) {
+        const int listTop = layout.top + (canReturn ? layout.rowH : 0);
+        if (canReturn) {
+            // Back to the place being read before the first jump.
+            const MenuRect r(layout.margin, layout.top, w - layout.margin * 2, layout.rowH - 6);
+            String label = "Back to your place: " + _returnTitle;
+            if (_returnGlobalPage > 0) label += ", page " + String(_returnGlobalPage);
+            const int maxW = r.w - 24;
+            while (label.length() > 1 && fonts.getTextWidth(label.c_str(), FONT_SIZE_BODY) > maxW)
+                label.remove(label.length() - 1);
+            drawMenuButton(display, r, label.c_str(), true);
+        }
+        const int first = _chaptersPage * listRows;
+        for (int row = 0; row < listRows && first + row < static_cast<int>(points.size()); ++row) {
             const int i = first + row;
-            const MenuRect r(layout.margin, layout.top + row * layout.rowH, w - layout.margin * 2, layout.rowH - 6);
+            const MenuRect r(layout.margin, listTop + row * layout.rowH, w - layout.margin * 2, layout.rowH - 6);
             TouchFeedback::add(r.x, r.y, r.w, r.h);
             const bool here = i == current;
             if (here) display.fillRect(r.x, r.y, r.w, r.h, GxEPD_BLACK);
