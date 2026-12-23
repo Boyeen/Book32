@@ -31,6 +31,9 @@ public:
     // The eReader (reading) or Inkade is open: they keep the radio off.
     bool offlineAppActive() const;
 
+    // Main loop: turns Wi-Fi off after WifiPref::IDLE_OFF_MS of no use.
+    static void pollIdleOff();
+
     void startHotspot();
     void stopHotspot();
 

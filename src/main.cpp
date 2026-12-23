@@ -429,6 +429,7 @@ void loop() {
     stage("app update");
     AppMgr::getInstance().draw();  // Trigger app rendering
     stage("app draw");
+    HomeServices::pollIdleOff();
 #if BOOK32_HAS_MUSIC
     AudiobookPlayer::instance().update();  // plays on whichever app is open
 #if defined(BOARD_METALIO_EINK4_PLUS)

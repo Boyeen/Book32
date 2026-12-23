@@ -7,6 +7,7 @@
 #include <WiFi.h>
 #include "../Book32_Core/GamepadMgr.h"
 #include "../Book32_Core/WifiPref.h"
+#include "../Book32_Core/BatteryMgr.h"
 #if BOOK32_HAS_INKBOY
 #include "NetworkWork.h"
 #endif
@@ -176,6 +177,28 @@ void HomeServices::stopHotspot() {
     // Drop back to station-only; preserves an active connection if one exists.
     GamepadMgr::wifiMode(WIFI_STA);
     _hotspotActive = false;
+}
+
+void HomeServices::pollIdleOff() {
+    static unsigned long checkedAt = 0;
+    const unsigned long now = millis();
+    if (now - checkedAt < 10000) return;
+    checkedAt = now;
+    if (!WifiPref::enabled() || WiFi.getMode() == WIFI_OFF) return;
+    if (WebMgr::getInstance()._otaPending) return;
+    App* current = AppMgr::getInstance().getCurrentApp();
+    if (current && strcmp(current->getName(), "Settings") == 0) return;  // choosing a network
+    const unsigned long touched = BatteryMgr::getInstance().getLastActivityTime();
+    const unsigned long requested = WebMgr::lastRequestMs();
+    const unsigned long quietFor = min(now - touched, requested ? now - requested : now);
+    if (quietFor < WifiPref::IDLE_OFF_MS) return;
+    Serial.printf("Wi-Fi: unused for %lu min; turning it off (Settings > Wi-Fi turns it on)\n", quietFor / 60000);
+    WebMgr::getInstance().stop();
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(false, false);
+    WiFi.mode(WIFI_OFF);
+    WifiPref::setEnabled(false);
+    getInstance()._changed = true;  // the footer shows "WiFi off"
 }
 
 void HomeServices::ensureWifiAwake() {

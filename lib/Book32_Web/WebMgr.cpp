@@ -573,7 +573,15 @@ static void bookUploadFlush(size_t index) {
     bookUploadBlockUsed = 0;
 }
 
+namespace { volatile unsigned long s_lastRequestMs = 0; }
+unsigned long WebMgr::lastRequestMs() { return s_lastRequestMs; }
+
 void WebMgr::setupEndpoints() {
+    // Every request counts as use of the web page (Wi-Fi idle off, HomeServices).
+    server->addMiddleware([](AsyncWebServerRequest*, ArMiddlewareNext next) {
+        s_lastRequestMs = millis();
+        next();
+    });
     // API: Status
     server->on("/api/status", HTTP_GET, [this](AsyncWebServerRequest *request) {
         AsyncResponseStream *response = request->beginResponseStream("application/json");

@@ -16,6 +16,8 @@ public:
     void stop();              // Stop web services before powering WiFi down
     void update(); // Handle any main loop needs (including pending OTA)
     bool isInitialized() const { return _initialized; }
+    // millis() of the last request the web page made (0: none yet).
+    static unsigned long lastRequestMs();
     
     volatile bool _otaPending = false;  // Flag to trigger OTA from main loop
 
