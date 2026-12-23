@@ -293,8 +293,22 @@ void InputMgr::pollSerialCommands() {
             else if (!strcmp(what, "forget")) MetalioAudio::forgetEarbuds();
             Serial.printf("Serial: %s (%s)\n", line, MetalioAudio::bluetoothStatus().c_str());
         }
+        else if (!strncmp(line, "vcom ", 5)) {
+            // Test hook: "vcom -1400" sets the panel's VCOM (mV) until restart
+            // and redraws the main menu with it.
+            const int mv = atoi(line + 5);
+            if (mv <= -500 && mv >= -3000) {
+                DisplayMgr::getInstance().getDisplay().setVcom(mv);
+                AppMgr::getInstance().switchTo("Main Menu");
+                Serial.printf("Serial: VCOM %d mV\n", mv);
+            } else {
+                Serial.println("Serial: vcom needs -500 to -3000 mV");
+            }
+        }
         else if (!strcmp(line, "bench")) {
             // The CPU's real clock and memory speeds (display speed checks).
+            FullSpeedHold hold;
+            BatteryMgr::getInstance().update();  // apply the hold now
             const uint32_t c0 = esp_cpu_get_cycle_count();
             const int64_t t0 = esp_timer_get_time();
             delayMicroseconds(20000);

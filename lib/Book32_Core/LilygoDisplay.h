@@ -13,7 +13,8 @@ public:
     void init(uint32_t = 115200, bool = true, uint16_t = 10, bool = false);
     void setFullWindow() { _partial = false; }
     // The panel's calibrated VCOM (mV, negative), from the next power-up.
-    void setVcom(int mv) { _panel.setVCOM(mv); }
+    // The next power-up writes it to the panel's power chip.
+    void setVcom(int mv) { _panel.setVCOM(mv); if (_ready) _panel.einkPower(0); }
     int vcom() const { return _panel.getVCOM(); }
     void setPartialWindow(int16_t, int16_t, int16_t, int16_t) { _partial = true; }
     void firstPage() {}
