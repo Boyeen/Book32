@@ -2664,7 +2664,12 @@ void AppReader::drawMenu() {
             drawRowLabel(display, layout, layout.brightRowY, "Brightness");
             const bool lit = display.frontlightOn();
             drawSlider(display, layout.brightSlider, ls.brightness, 10, 100, lit);
-            drawMenuButton(display, layout.brightValue, brightText, !lit);
+            // The value's size, as Warmth's beside it (smaller only if it would not fit).
+            const int valueFont = FontMgr::getInstance().getTextWidth(brightText, FONT_SIZE_SUBTITLE) <=
+                                          layout.brightValue.w - 12
+                                      ? FONT_SIZE_SUBTITLE
+                                      : FONT_SIZE_BODY;
+            drawMenuButton(display, layout.brightValue, brightText, !lit, valueFont);
             drawRowLabel(display, layout, layout.warmRowY, "Warmth");
             drawSlider(display, layout.warmSlider, ls.warmth, 0, 100, lit);
             drawMenuValue(display, layout.warmValue, warmText);
@@ -2731,11 +2736,68 @@ int AppReader::currentTocPoint(const std::vector<EpubLoader::TocPoint>& points) 
 }
 
 // Opens the entry's section and starts a page at its id.
+// The part of the book (0..1, by size) that a section is.
+float AppReader::sectionShare(int section) const {
+    const int count = _epubLoader->getChapterCount();
+    const float start = _epubLoader->calculateBookProgress(section, 0.0f);
+    const float end = section + 1 < count ? _epubLoader->calculateBookProgress(section + 1, 0.0f) : 1.0f;
+    return max(0.0f, end - start);
+}
+
+// Pages in the whole book, from the sections already laid out to the end at
+// this text size; 0 when too few are.
+float AppReader::pagesPerBook() const {
+    float pages = 0.0f, share = 0.0f;
+    for (int c = 0; c < _epubLoader->getChapterCount(); ++c) {
+        if (!_pageCache.isChapterComplete(static_cast<uint16_t>(c))) continue;
+        pages += _pageCache.pagesForChapter(static_cast<uint16_t>(c)).size();
+        share += sectionShare(c);
+    }
+    return share >= 0.05f ? pages / share : 0.0f;
+}
+
+// After a jump: the page's number in the book. Sections already laid out
+// count their pages; the others are estimated by size. With nothing to go
+// on, the number stays as it was.
+void AppReader::setPageNumberAfterJump(float fallbackPagesPerBook) {
+    float perBook = pagesPerBook();
+    if (perBook <= 0.0f) perBook = fallbackPagesPerBook;
+    if (perBook <= 0.0f || _currentRichContent.empty()) return;
+    float before = 0.0f;
+    for (int c = 0; c < _currentChapter; ++c) {
+        if (_pageCache.isChapterComplete(static_cast<uint16_t>(c)))
+            before += _pageCache.pagesForChapter(static_cast<uint16_t>(c)).size();
+        else
+            before += sectionShare(c) * perBook;
+    }
+    const uint32_t target = currentVisibleOffset();
+    const std::vector<uint32_t> pages = _pageCache.pagesForChapter(static_cast<uint16_t>(_currentChapter));
+    float inSection = 0.0f;
+    if (_pageCache.isChapterComplete(static_cast<uint16_t>(_currentChapter)) ||
+        (!pages.empty() && pages.back() >= target)) {
+        for (uint32_t start : pages) if (start < target) inSection += 1.0f;  // pages laid out before it
+    } else {
+        const uint32_t length = ReaderPosition::totalVisibleLength(_currentRichContent);
+        if (length > 0) inSection = sectionShare(_currentChapter) * perBook * (target / static_cast<float>(length));
+    }
+    _globalPageNumber = max(1, static_cast<int>(before + inSection + 0.5f) + 1);
+}
+
 void AppReader::jumpToTocPoint(const EpubLoader::TocPoint& point) {
+    // Pages per book from the reading so far, should no section be laid out
+    // to its end yet: the page number over how far into the book it is.
+    float fallbackPerBook = 0.0f;
+    {
+        const uint32_t length = ReaderPosition::totalVisibleLength(_currentRichContent);
+        const float fraction = length > 0 ? min(1.0f, currentVisibleOffset() / static_cast<float>(length)) : 0.0f;
+        const float progress = _epubLoader->calculateBookProgress(_currentChapter, fraction);
+        if (progress > 0.01f) fallbackPerBook = (_globalPageNumber - 1) / progress;
+    }
     loadChapter(point.section);
     _returnAhead = false;
     _turnsSinceJump = 0;  // clearReturnIfPassed() looks again from here
     if (_currentChapter != point.section || point.fragment.length() == 0) {
+        if (_currentChapter == point.section) setPageNumberAfterJump(fallbackPerBook);
         clearReturnIfPassed();
         queueProgressSave();
         return;
@@ -2751,9 +2813,10 @@ void AppReader::jumpToTocPoint(const EpubLoader::TocPoint& point) {
         _currentPageRenderValid = false;
         _needsRedraw = true;
     }
+    setPageNumberAfterJump(fallbackPerBook);
     clearReturnIfPassed();
-    Serial.printf("Reader: chapter jump to \"%s\" (section %d, #%s)\n", point.title.c_str(), point.section,
-                  point.fragment.c_str());
+    Serial.printf("Reader: chapter jump to \"%s\" (section %d, #%s), page %d\n", point.title.c_str(),
+                  point.section, point.fragment.c_str(), _globalPageNumber);
     queueProgressSave();
 }
 

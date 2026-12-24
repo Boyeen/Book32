@@ -177,6 +177,9 @@ private:
     void drawChapters();
     int currentTocPoint(const std::vector<EpubLoader::TocPoint>& points) const;
     void jumpToTocPoint(const EpubLoader::TocPoint& point);
+    float sectionShare(int section) const;
+    float pagesPerBook() const;
+    void setPageNumberAfterJump(float fallbackPagesPerBook);
     // Where the reader was before the first chapter jump, to go back to
     // (saved with the book's position). -1: none.
     int _returnChapter = -1;
