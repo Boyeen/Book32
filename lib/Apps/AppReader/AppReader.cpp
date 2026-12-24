@@ -1071,22 +1071,24 @@ void AppReader::handleTouch(uint16_t x, uint16_t y) {
 
 #if BOOK32_HAS_TOUCH
 // In a book: a swipe left is the next page, right the previous one, started
-// anywhere on the page. The Chapters list turns the same way; in the reading
-// settings a swipe moves the sliders. (Picture books follow the fingers
+// anywhere on the page. The Chapters list runs down the screen: up shows more
+// of it, down goes back. In the reading settings a sideways swipe moves the
+// sliders. (Picture books follow the fingers
 // themselves: pollPageGestures.)
 void AppReader::handleSwipe(uint16_t x, uint16_t y, int dx, int dy) {
     if (_state != VIEW_READING) return;
 #if BOOK32_HAS_PAGE_BOOKS
     if (_pageBook) return;
 #endif
-    const bool forward = dx < 0;
+    const bool sideways = abs(dx) > abs(dy);
     if (_menuOpen) {
-        if (_chaptersOpen) turnChaptersPage(forward ? 1 : -1);
+        if (_chaptersOpen) { if (!sideways) turnChaptersPage(dy < 0 ? 1 : -1); }
         else if (abs(dx) * 2 > abs(dy) * 3) menuSwipe(x, y, dx);  // sliders: clearly sideways only
         return;
     }
+    if (!sideways) return;
     _pageTurnStartedAt = millis();
-    if (forward) nextPage();
+    if (dx < 0) nextPage();
     else prevPage();
 }
 #endif

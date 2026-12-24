@@ -433,9 +433,10 @@ void AppMainMenu::update() {
         _lastBatteryPoll = now;
         BatteryStatus status = BatteryMgr::getInstance().refreshNow();
 #if BOOK32_HAS_TOUCH
+        // Only what the footer shows. The voltage moves with every load (a book
+        // playing), and each needless update darkened the menu a little.
         bool changed = status.charging != _lastBatteryStatus.charging ||
-                       status.percentage != _lastBatteryStatus.percentage ||
-                       fabsf(status.voltage - _lastBatteryStatus.voltage) >= 0.03f;
+                       status.percentage != _lastBatteryStatus.percentage;
 #else
         // The XIAO's ADC reading wobbles by a percent or two, and every
         // partial update drives the whole 7.5" panel. Only repaint the
@@ -475,14 +476,15 @@ void AppMainMenu::draw() {
     const int ROW_HEIGHT = s_rowHeight;
     const int START_Y = MENU_START_Y;
 
-#if !BOOK32_HAS_TOUCH
-    // Partial updates slowly accumulate ghosting on the 7.5" panel; clear it
+#if !BOOK32_HAS_TOUCH || defined(BOARD_METALIO_EINK4_PLUS)
+    // Partial updates slowly accumulate ghosting on the panel; clear it
     // with an occasional full refresh, as the reader does every N pages.
     if (!_firstDraw && ++_partialRefreshes >= MENU_FULL_REFRESH_INTERVAL) {
         _firstDraw = true;
         _selectionOnlyRedraw = false;
         _batteryOnlyRedraw = false;
         _footerOnlyRedraw = false;
+        _stripOnlyRedraw = false;
     }
     if (_firstDraw) _partialRefreshes = 0;
 #endif

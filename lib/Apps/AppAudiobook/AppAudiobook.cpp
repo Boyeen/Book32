@@ -97,6 +97,8 @@ int rowHeight() { return s_rowHeight; }
 int rowBaseline(int y, int font) {
     return y + (rowHeight() - Ui::s(4) + FontMgr::getInstance().getTextHeight(font) * 3 / 5) / 2;
 }
+constexpr int barWidth() { return Ui::s(58); }
+constexpr int BAR_ROW = Ui::s(40);  // the least height of a letter group on the bar
 int panelHeight() { return Ui::s(252); }
 int optionsTop() { return Ui::s(96); }
 int optionsHeight() { return Ui::s(52); }
@@ -119,23 +121,17 @@ String findAudiobookRoot() {
     for (int depth = 0; depth < 4 && !level.empty(); ++depth) {
         std::vector<String> next;
         for (const String& path : level) {
-            File dir = EbookFS.open(path);
-            if (!dir || !dir.isDirectory()) continue;
-            int seen = 0;
-            for (File f = dir.openNextFile(); f && seen < 200; f = dir.openNextFile(), ++seen) {
-                if (!f.isDirectory()) continue;
-                String name = f.name();
-                name = name.substring(name.lastIndexOf('/') + 1);
-                if (name.startsWith(".") || name == "System Volume Information" || name == "LOST.DIR") continue;
-                const String child = path == "/" ? "/" + name : path + "/" + name;
-                if (isAudiobookFolderName(name)) {
-                    dir.close();
-                    Serial.printf("Audiobooks: folder %s\n", child.c_str());
-                    return found = child;
-                }
+            AudiobookPlayer::listFolder(path, [&](const String& name, bool isFolder) {
+                if (!isFolder || hiddenName(name) || name == "LOST.DIR") return true;
+                const String child = joinPath(path, name);
+                if (isAudiobookFolderName(name)) { found = child; return false; }
                 next.push_back(child);
+                return true;
+            });
+            if (found.length()) {
+                Serial.printf("Audiobooks: folder %s\n", found.c_str());
+                return found;
             }
-            dir.close();
         }
         level.swap(next);
     }
@@ -147,7 +143,9 @@ String findAudiobookRoot() {
 // --- Lifecycle ----------------------------------------------------------------
 
 void AppAudiobook::start() {
+    const uint32_t startedAt = millis();
     _root = findAudiobookRoot();
+    Serial.printf("Audiobooks: root found in %u ms\n", unsigned(millis() - startedAt));
     pickFonts();
     _firstDraw = true;
     _lastOutput = outputLabel();
@@ -157,19 +155,23 @@ void AppAudiobook::start() {
     InputMgr::getInstance().setCallback(std::bind(&AppAudiobook::handleInput, this, std::placeholders::_1));
     InputMgr::getInstance().setTouchCallback(
         std::bind(&AppAudiobook::handleTouch, this, std::placeholders::_1, std::placeholders::_2));
+    InputMgr::getInstance().setSwipeCallback([this](uint16_t, uint16_t, int dx, int dy) { handleSwipe(dx, dy); });
+    Serial.printf("Audiobooks: ready in %u ms\n", unsigned(millis() - startedAt));
 }
 
 // Leaving the screen leaves the book playing.
 void AppAudiobook::stop() {
     InputMgr::getInstance().clearCallback();
     InputMgr::getInstance().clearTouchCallback();
+    InputMgr::getInstance().clearSwipeCallback();
 }
 
 // --- Browsing -----------------------------------------------------------------
 
 void AppAudiobook::openFolder(const String& path, const String& selectName) {
+    if (!_groups.empty()) { _leftFolder = _folder; _leftGroup = _group; _leftTop = _top; }
     _folder = path;
-    _entries.clear();
+    _all.clear();
     _selected = 0;
     _top = 0;
 
@@ -183,25 +185,34 @@ void AppAudiobook::openFolder(const String& path, const String& selectName) {
         if (last.length() && AudiobookPlayer::loadPosition(last, file, bytes, ms) && EbookFS.exists(joinPath(last, file))) {
             _resumeFolder = last;
             _resumeFile = file;
-            _entries.push_back({String(""), false, true});
+            _all.push_back({String(""), false, true});
         }
     }
 
-    std::vector<String> folders, files;
-    File dir = EbookFS.open(path);
-    if (dir && dir.isDirectory()) {
-        for (File f = dir.openNextFile(); f && folders.size() + files.size() < 1000; f = dir.openNextFile()) {
-            String name = f.name();
-            name = name.substring(name.lastIndexOf('/') + 1);
-            if (hiddenName(name)) continue;
-            if (f.isDirectory()) folders.push_back(name);
-            else if (isMp3(name)) files.push_back(name);
-        }
-    }
-    std::sort(folders.begin(), folders.end(), AudiobookPlayer::naturalLess);
+    // Read afresh each time, so changes on the card always show. Folders sort
+    // as titles (TitleIndex); parts by name, the order they play in.
+    struct Folder { String name, key; };
+    std::vector<Folder> folders;
+    std::vector<String> files;
+    const uint32_t startedAt = millis();
+    AudiobookPlayer::listFolder(path, [&](const String& name, bool isFolder) {
+        if (hiddenName(name)) return true;
+        if (isFolder) folders.push_back({name, String(TitleIndex::sortKey(name.c_str()).c_str())});
+        else if (isMp3(name)) files.push_back(name);
+        return folders.size() + files.size() < 2000;
+    });
+    const uint32_t readAt = millis();
+    std::sort(folders.begin(), folders.end(),
+              [](const Folder& a, const Folder& b) { return AudiobookPlayer::naturalLess(a.key, b.key); });
     std::sort(files.begin(), files.end(), AudiobookPlayer::naturalLess);
-    for (const String& n : folders) _entries.push_back({n, true, false});
-    for (const String& n : files) _entries.push_back({n, false, false});
+    for (const Folder& f : folders) _all.push_back({f.name, true, false, TitleIndex::letterOf(f.key.c_str())});
+    for (const String& n : files)
+        _all.push_back({n, false, false, TitleIndex::letterOf(TitleIndex::sortKey(n.c_str()))});
+    _group = 0;
+    _entries = _all;
+    buildLetterBar();
+    Serial.printf("Audiobooks: %u folders, %u parts read in %u ms, sorted in %u ms\n", unsigned(folders.size()),
+                  unsigned(files.size()), unsigned(readAt - startedAt), unsigned(millis() - readAt));
 
     // The cursor: the asked-for name, else the saved part of this book.
     String want = selectName;
@@ -224,7 +235,56 @@ void AppAudiobook::showPlayingBook() {
 
 void AppAudiobook::goUp() {
     if (_folder == _root || _folder == "/") { AppMgr::getInstance().switchTo(0); return; }
-    openFolder(parentOf(_folder), lastPart(_folder));
+    const String parent = parentOf(_folder), name = lastPart(_folder);
+    openFolder(parent, name);
+    if (_leftFolder != parent || _groups.empty()) return;
+    // Back to the long list as it was left: the same letters, the same page.
+    if (_leftGroup > 0) {
+        int group = std::min(_leftGroup, int(_groups.size()));
+        for (const Entry& e : _all)
+            if (!e.resume && e.name == name)
+                for (size_t g = 0; g < _groups.size(); ++g)
+                    if (_groups[g].contains(e.letter)) group = int(g) + 1;
+        showGroup(group);
+        for (size_t i = 0; i < _entries.size(); ++i)
+            if (_entries[i].name == name) { _selected = int(i); break; }
+    }
+    if (_leftTop < int(_entries.size())) _top = _leftTop;
+    ensureVisible();
+}
+
+// --- The letter bar -----------------------------------------------------------
+
+// Worth its width only for a list of several pages whose names start with
+// different letters (not for "Part 1" to "Part 60").
+void AppAudiobook::buildLetterBar() {
+    _groups.clear();
+    if (int(_all.size()) <= visibleRows() * 2) return;
+    int counts[TitleIndex::LETTERS] = {};
+    for (const Entry& e : _all)
+        if (!e.resume) ++counts[e.letter];
+    if (TitleIndex::distinctLetters(counts) < 4) return;
+    const int height = DisplayMgr::getInstance().getDisplay().height() - panelHeight() - listTop();
+    _groups = TitleIndex::divide(counts, std::max(2, height / BAR_ROW - 1));  // less the All row
+}
+
+void AppAudiobook::showGroup(int group) {
+    _group = group;
+    if (!group) {
+        _entries = _all;
+    } else {
+        _entries.clear();
+        for (const Entry& e : _all)
+            if (!e.resume && _groups[group - 1].contains(e.letter)) _entries.push_back(e);
+    }
+    _selected = 0;
+    _top = 0;
+    _panelOnly = false;
+    _needsRedraw = true;
+}
+
+int AppAudiobook::listWidth() const {
+    return DisplayMgr::getInstance().getDisplay().width() - (_groups.empty() ? 0 : barWidth());
 }
 
 int AppAudiobook::visibleRows() const {
@@ -272,18 +332,20 @@ void AppAudiobook::update() {
         _panelOnly = false;
     }
     // The output (speaker or earbuds) is checked every second; the clock is
-    // redrawn every CLOCK_EVERY_MS only, as each e-ink update costs ~340 ms
-    // and battery. Seeking, pausing and part changes redraw at once.
+    // redrawn on a tap, else every CLOCK_EVERY_MS only, as each e-ink update
+    // costs ~340 ms and battery, and darkens the page a little. Seeking,
+    // pausing and part changes redraw at once.
     if (now - _lastOutputCheck > 1000) {
         _lastOutputCheck = now;
         const String out = outputLabel();
         if (out != _lastOutput) { _lastOutput = out; _needsRedraw = true; _panelOnly = false; }
     }
-    if (now - _lastPanelDraw >= CLOCK_EVERY_MS && !_needsRedraw &&
+    if ((_tapped || now - _lastPanelDraw >= CLOCK_EVERY_MS) && !_needsRedraw &&
         ((player().playing() && !player().paused()) || player().sleepMinutes())) {
         _needsRedraw = true;
         _panelOnly = true;  // the clock
     }
+    _tapped = false;  // whatever is drawn now has the time right
 }
 
 void AppAudiobook::forceRedraw() {
@@ -295,6 +357,7 @@ void AppAudiobook::forceRedraw() {
 void AppAudiobook::draw() {
     if (!_needsRedraw) return;
     _needsRedraw = false;
+    if (++_partials > PARTIALS_PER_CLEAN) { _firstDraw = true; _panelOnly = false; }
     drawScreen(_panelOnly);
     _panelOnly = false;
 }
@@ -315,7 +378,22 @@ void AppAudiobook::handleInput(InputAction action) {
     _needsRedraw = true;
 }
 
+void AppAudiobook::turnPage(int step) {
+    const int rows = visibleRows();
+    const int top = std::max(0, _top + step * rows);
+    if (top == _top || top >= int(_entries.size())) return;
+    _top = top;
+    _panelOnly = false;
+    _needsRedraw = true;
+}
+
+// The list runs down the screen: a swipe up shows more of it, down goes back.
+void AppAudiobook::handleSwipe(int dx, int dy) {
+    if (abs(dy) > abs(dx)) turnPage(dy < 0 ? 1 : -1);
+}
+
 void AppAudiobook::handleTouch(uint16_t x, uint16_t y) {
+    _tapped = true;  // update() shows the time played, unless the tap redraws anyway
     Book32Display& display = DisplayMgr::getInstance().getDisplay();
     const int w = display.width(), h = display.height();
     if (AppHeader::hit(x, y)) {
@@ -340,10 +418,9 @@ void AppAudiobook::handleTouch(uint16_t x, uint16_t y) {
     if (y >= panelTop + buttonsTop()) {
         SoundMgr::getInstance().beep();
         const int b = std::min(int(BTN_COUNT) - 1, int(x) * BTN_COUNT / w);
-        const int count = int(_entries.size());
         switch (b) {
-            case BTN_UP: _top = std::max(0, _top - rows); _needsRedraw = true; break;
-            case BTN_DOWN: if (_top + rows < count) _top += rows; _needsRedraw = true; break;
+            case BTN_UP: turnPage(-1); break;
+            case BTN_DOWN: turnPage(1); break;
             case BTN_PLAY:
                 if (player().playing()) player().togglePause();
                 else activate(_selected);
@@ -351,6 +428,12 @@ void AppAudiobook::handleTouch(uint16_t x, uint16_t y) {
             case BTN_BACK30: player().skip(-SKIP_SECONDS); break;
             case BTN_FWD30: player().skip(SKIP_SECONDS); break;
         }
+        return;
+    }
+    if (!_groups.empty() && x >= listWidth() && y >= listTop() && y < panelTop) {
+        const int count = int(_groups.size()) + 1;
+        SoundMgr::getInstance().beep();
+        showGroup(std::min(count - 1, (int(y) - listTop()) * count / (panelTop - listTop())));
         return;
     }
     if (y >= listTop() && y < panelTop) {
@@ -380,9 +463,13 @@ void AppAudiobook::drawScreen(bool panelOnly) {
     const bool playing = p.playing();
     const String playingName = p.partName();
 
-    const bool listChanged = _folder != _drawnFolder || _top != _drawnTop;
-    if (!panelOnly) { _drawnFolder = _folder; _drawnTop = _top; }
-    if (_firstDraw || (!panelOnly && listChanged)) { display.setFullWindow(); _firstDraw = false; }
+    const bool listChanged = _folder != _drawnFolder || _top != _drawnTop || _group != _drawnGroup;
+    if (!panelOnly) { _drawnFolder = _folder; _drawnTop = _top; _drawnGroup = _group; }
+    if (_firstDraw || (!panelOnly && listChanged)) {
+        display.setFullWindow();
+        _firstDraw = false;
+        _partials = 0;
+    }
     else if (panelOnly) display.setPartialWindow(0, panelTop, w, panelHeight());
     else display.setPartialWindow(0, 0, w, h);
 
@@ -395,7 +482,7 @@ void AppAudiobook::drawScreen(bool panelOnly) {
             AppHeader::draw(display, title.c_str(), _folder == _root ? AppHeader::HOME : AppHeader::BACK);
             fonts.drawText(display, fitText(_lastOutput, w * 2 / 3 - pad, small).c_str(), pad,
                            AppHeader::height() + Ui::s(32), small, GxEPD_BLACK);
-            const int rows = visibleRows();
+            const int rows = visibleRows(), listW = listWidth();
             if (_entries.empty()) {
                 fonts.drawText(display, "No folders or MP3 files here.", pad, listTop() + Ui::s(36), body, GxEPD_BLACK);
                 fonts.drawText(display, "Put each book or play in its own folder", pad, listTop() + Ui::s(72), small, GxEPD_BLACK);
@@ -406,16 +493,32 @@ void AppAudiobook::drawScreen(bool panelOnly) {
                 const Entry& e = _entries[i];
                 const int y = listTop() + r * rowHeight();
                 const bool isPlaying = playing && !e.folder && !e.resume && _folder == p.folder() && e.name == playingName;
-                TouchFeedback::add(0, y, w, rowHeight() - Ui::s(4));
-                if (isPlaying) display.fillRect(0, y, w, rowHeight() - Ui::s(4), GxEPD_BLACK);
-                else if (i == _selected) display.drawRect(Ui::s(4), y, w - Ui::s(8), rowHeight() - Ui::s(4), GxEPD_BLACK);
+                TouchFeedback::add(0, y, listW, rowHeight() - Ui::s(4));
+                if (isPlaying) display.fillRect(0, y, listW, rowHeight() - Ui::s(4), GxEPD_BLACK);
+                else if (i == _selected) display.drawRect(Ui::s(4), y, listW - Ui::s(8), rowHeight() - Ui::s(4), GxEPD_BLACK);
                 String label;
                 if (e.resume) label = "Continue: " + lastPart(_resumeFolder) + " - " + stripMp3(_resumeFile);
                 else if (e.folder) label = e.name + "  >";
                 else label = (isPlaying ? (p.paused() ? "|| " : "> ") : "") + stripMp3(e.name);
-                fonts.drawText(display, fitText(label, w - 2 * pad, menu).c_str(), pad, rowBaseline(y, menu), menu,
+                fonts.drawText(display, fitText(label, listW - 2 * pad, menu).c_str(), pad, rowBaseline(y, menu), menu,
                                isPlaying ? GxEPD_WHITE : GxEPD_BLACK);
-                if (e.resume) display.drawFastHLine(pad, y + rowHeight() - Ui::s(2), w - 2 * pad, GxEPD_BLACK);
+                if (e.resume) display.drawFastHLine(pad, y + rowHeight() - Ui::s(2), listW - 2 * pad, GxEPD_BLACK);
+            }
+            // The letter bar: All, then the groups; the one shown is black.
+            const int segments = _groups.empty() ? 0 : int(_groups.size()) + 1;
+            for (int s = 0; s < segments; ++s) {
+                const int barH = panelTop - listTop();
+                const int y0 = listTop() + s * barH / segments, y1 = listTop() + (s + 1) * barH / segments;
+                const int bx = listW + Ui::s(2), bw = barWidth() - Ui::s(6), bh = y1 - y0 - Ui::s(4);
+                const bool on = s == _group;
+                if (on) display.fillRoundRect(bx, y0, bw, bh, Ui::s(8), GxEPD_BLACK);
+                else display.drawRoundRect(bx, y0, bw, bh, Ui::s(8), GxEPD_BLACK);
+                TouchFeedback::add(bx, y0, bw, bh, Ui::s(8));
+                const String label = s ? String(_groups[s - 1].label().c_str()) : String("All");
+                const int size = Ui::s(FONT_SIZE_BODY);
+                const int tw = fonts.getTextWidth(label.c_str(), size);
+                fonts.drawText(display, label.c_str(), bx + (bw - tw) / 2,
+                               y0 + bh / 2 + fonts.getTextHeight(size) / 3, size, on ? GxEPD_WHITE : GxEPD_BLACK);
             }
             if (!_entries.empty()) {
                 char pos[32];

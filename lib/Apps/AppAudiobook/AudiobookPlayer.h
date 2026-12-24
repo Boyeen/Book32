@@ -3,6 +3,7 @@
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include <Arduino.h>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <vector>
 
@@ -49,7 +50,7 @@ public:
     int partIndex() const { return _playingIndex.load(); }
     int partCount() const { return int(_files.size()); }
     uint32_t elapsedMs() const { return _elapsedMs.load(); }
-    uint32_t durationMs() const;  // estimate from the bit rate; 0 when unknown
+    uint32_t durationMs() const;  // from the file's header, else its average bit rate; 0 when unknown
     uint8_t sleepMinutes() const { return _sleepChoice; }
     uint32_t sleepLeftMs() const;
     const String& message() const { return _message; }
@@ -60,6 +61,11 @@ public:
     static bool loadPosition(const String& folder, String& file, uint32_t& bytes, uint32_t& ms);
     static String lastBook();  // folder of the last book played (or "")
     static std::vector<String> listParts(const String& folder);
+    // Calls entry(name, isFolder) for everything in `folder`, in card order,
+    // until it returns false. Reads the names in one pass: openNextFile()
+    // opens each entry, and each open searches the folder from its start
+    // (8 s for 247 books).
+    static bool listFolder(const String& folder, const std::function<bool(const String&, bool)>& entry);
     static bool naturalLess(const String& a, const String& b);
 
 private:
@@ -90,7 +96,10 @@ private:
     std::atomic<uint32_t> _requestByte{0}, _requestMs{0}, _requestSeq{0};
     std::atomic<int> _playingIndex{-1};
     std::atomic<bool> _paused{false}, _finished{false}, _failed{false}, _stopRequest{false};
-    std::atomic<uint32_t> _elapsedMs{0}, _bytePos{0}, _bitrate{0}, _fileSize{0};
+    std::atomic<uint32_t> _elapsedMs{0}, _bytePos{0}, _fileSize{0};
+    // The part's average bytes per second (0: unknown), and its length when its header has it.
+    std::atomic<uint32_t> _byteRate{0}, _lengthMs{0};
+    uint32_t byteRate() const { const uint32_t r = _byteRate.load(); return r ? r : 8000; }
     TaskHandle_t _task = nullptr;
 };
 #endif

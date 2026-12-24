@@ -907,10 +907,10 @@ void InputMgr::touchState(bool touching, uint16_t nativeX, uint16_t nativeY, uns
         unsigned long held = at - _touchStartedAt;
         _touchDown = false;
         const int dx = int(_touchLastX) - int(_touchStartX), dy = int(_touchLastY) - int(_touchStartY);
-        // A sideways swipe: at least 50 px, more across than up or down (a
-        // thumb's swipe is an arc), under 3 s. One finger only: with a thumb
+        // A swipe: at least 50 px, under 3 s; its longer side is its direction
+        // (a thumb's swipe is an arc). One finger only: with a thumb
         // resting on the glass, the first point can jump between fingers.
-        const bool swipe = _touchMoved && !_touchMulti && held < 3000 && abs(dx) >= 50 && abs(dx) > abs(dy);
+        const bool swipe = _touchMoved && !_touchMulti && held < 3000 && max(abs(dx), abs(dy)) >= 50;
         if (!swipe && (_touchMoved || held >= 1200))
             Serial.printf("Touch: lift ignored (%s, held %lu ms)\n", _touchMoved ? "moved" : "long", held);
         if (int32_t(_touchStartedAt - _touchCutoff) < 0) {

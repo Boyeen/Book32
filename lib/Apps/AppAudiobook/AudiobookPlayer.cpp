@@ -1,5 +1,6 @@
 #include "AudioResampler.h"
 #include "AudiobookPlayer.h"
+#include "Mp3Length.h"
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include "AppMgr.h"
 #include "BaseApp.h"
@@ -65,8 +66,6 @@ String joinPath(const String& folder, const String& name) {
     return folder.endsWith("/") ? folder + name : folder + "/" + name;
 }
 
-uint32_t bytesPerSecond(uint32_t kbps) { return (kbps ? kbps : 64) * 125; }
-
 // An app that streams sound itself (Music, Inkade) has the audio to itself.
 bool otherAppUsesAudio() {
     App* app = AppMgr::getInstance().getCurrentApp();
@@ -107,15 +106,21 @@ bool AudiobookPlayer::naturalLess(const String& a, const String& b) {
     return (a.length() - i) < (b.length() - j);
 }
 
+bool AudiobookPlayer::listFolder(const String& folder, const std::function<bool(const String&, bool)>& entry) {
+    File dir = EbookFS.open(folder);
+    if (!dir || !dir.isDirectory()) return false;
+    bool isFolder = false;
+    for (String path = dir.getNextFileName(&isFolder); path.length(); path = dir.getNextFileName(&isFolder))
+        if (!entry(path.substring(path.lastIndexOf('/') + 1), isFolder)) break;
+    return true;
+}
+
 std::vector<String> AudiobookPlayer::listParts(const String& folder) {
     std::vector<String> files;
-    File dir = EbookFS.open(folder);
-    if (!dir || !dir.isDirectory()) return files;
-    for (File f = dir.openNextFile(); f && files.size() < 1000; f = dir.openNextFile()) {
-        String name = f.name();
-        name = name.substring(name.lastIndexOf('/') + 1);
-        if (!f.isDirectory() && !name.startsWith(".") && isMp3(name)) files.push_back(name);
-    }
+    listFolder(folder, [&files](const String& name, bool isFolder) {
+        if (!isFolder && !name.startsWith(".") && isMp3(name)) files.push_back(name);
+        return files.size() < 1000;
+    });
     std::sort(files.begin(), files.end(), naturalLess);
     return files;
 }
@@ -148,7 +153,7 @@ void AudiobookPlayer::savePosition(bool force) {
     if (index < 0 || index >= int(_files.size()) || !_folder.length()) return;
     if (!force && millis() - _lastSave < SAVE_EVERY_MS) return;
     _lastSave = millis();
-    const uint32_t back = bytesPerSecond(_bitrate.load()) * (REWIND_ON_RESUME_MS / 1000);
+    const uint32_t back = byteRate() * (REWIND_ON_RESUME_MS / 1000);
     uint32_t byte = _bytePos.load(), ms = _elapsedMs.load();
     byte = byte > back ? byte - back : 0;
     ms = ms > REWIND_ON_RESUME_MS ? ms - REWIND_ON_RESUME_MS : 0;
@@ -220,12 +225,12 @@ void AudiobookPlayer::pause() {
     changed();
 }
 
-// MP3 has no index, so a place in time is worked out from the bit rate:
-// exact for constant-rate files (most radio recordings), close for others.
+// A place in time is worked out from the part's average bit rate: exact for
+// constant-rate files (most radio recordings), close for others.
 void AudiobookPlayer::skip(int seconds) {
     const int index = _playingIndex.load();
     if (index < 0) return;
-    const int64_t bps = bytesPerSecond(_bitrate.load());
+    const int64_t bps = byteRate();
     const int64_t size = _fileSize.load();
     int64_t byte = int64_t(_bytePos.load()) + bps * seconds;
     int64_t ms = int64_t(_elapsedMs.load()) + int64_t(seconds) * 1000;
@@ -261,8 +266,9 @@ String AudiobookPlayer::partName() const {
 }
 
 uint32_t AudiobookPlayer::durationMs() const {
-    const uint32_t kbps = _bitrate.load();
-    return kbps ? uint32_t(uint64_t(_fileSize.load()) * 8 / kbps) : 0;
+    if (const uint32_t ms = _lengthMs.load()) return ms;
+    const uint32_t rate = _byteRate.load();
+    return rate ? uint32_t(uint64_t(_fileSize.load()) * 1000 / rate) : 0;
 }
 
 // While a book plays: the CPU stays at full speed (decoding at the 80 MHz
@@ -406,6 +412,9 @@ void AudiobookPlayer::decodeLoop() {
     uint32_t seq = 0;  // so the request that started the task is seen
     uint64_t decoded = 0;
     uint32_t baseMs = 0;
+    uint64_t rateSum = 0;  // of the frames' bit rates, for files without a length header
+    uint32_t rateFrames = 0;
+    String ratePath;       // the file they are from
     int readErrors = 0;
 
     for (;;) {
@@ -438,6 +447,20 @@ void AudiobookPlayer::decodeLoop() {
             if (file) {
                 _fileSize = file.size();
                 skipId3(file);
+                // Its length, and average bit rate. A single frame's rate will
+                // not do: in a variable-rate file it differs from frame to frame.
+                if (path != ratePath) {
+                    ratePath = path;
+                    rateSum = rateFrames = 0;
+                    const uint32_t audioAt = file.position(), audioBytes = file.size() - audioAt;
+                    const size_t got = file.read(in, 4096);
+                    const Mp3Length::Info length = Mp3Length::read(in, got > 4096 ? 0 : got, audioBytes);
+                    file.seek(audioAt);
+                    _lengthMs = length.ms;
+                    _byteRate = length.ms ? uint32_t(uint64_t(audioBytes) * 1000 / length.ms) : length.kbps * 125;
+                    Serial.printf("Audiobook: length %u s%s, %u bytes/s\n", unsigned(durationMs() / 1000),
+                                  length.ms ? " (from its header)" : " (estimated)", unsigned(_byteRate.load()));
+                }
                 if (startByte > file.position() && startByte < file.size()) file.seek(startByte);
                 _bytePos = file.position();
                 mp3dec_init(dec);
@@ -519,7 +542,10 @@ void AudiobookPlayer::decodeLoop() {
             decoded += samples;
             vTaskDelay(1);  // leave the main loop a turn on this core
             _elapsedMs = baseMs + uint32_t(decoded * 1000 / info.hz);
-            if (info.bitrate_kbps) _bitrate = info.bitrate_kbps;
+            if (info.bitrate_kbps && !_lengthMs.load()) {
+                rateSum += uint32_t(info.bitrate_kbps);
+                _byteRate = uint32_t(rateSum * 125 / ++rateFrames);
+            }
         } else if (info.frame_bytes == 0 && eof) {
             // The part has ended. _playingIndex stays until update() moves on,
             // so the screen does not flicker to "nothing playing" between parts.

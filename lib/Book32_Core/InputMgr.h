@@ -51,8 +51,8 @@ public:
     void clearCallback() { callback = nullptr; }
     void setTouchCallback(TouchCallback cb) { touchCallback = cb; }
     void clearTouchCallback() { touchCallback = nullptr; }
-    // A sideways swipe (within 45 degrees) on the screen: where it started and how far it
-    // went (portrait pixels; dx > 0 is to the right). Only apps that set it
+    // A swipe on the screen, in any direction: where it started and how far it
+    // went (portrait pixels; dx > 0 is to the right, dy > 0 down). Only apps that set it
     // get swipes; otherwise a moved touch is ignored, as before.
     using SwipeCallback = std::function<void(uint16_t x, uint16_t y, int dx, int dy)>;
     void setSwipeCallback(SwipeCallback cb) { swipeCallback = cb; }

@@ -188,6 +188,10 @@ void LilygoDisplay::refresh(bool partial) {
     if (morePasses) _panel.setPasses(4, FULL_PASSES);
     checkResult(result);
     if (!partial) Serial.printf("LilygoDisplay: full refresh %lu ms\n", (unsigned long)(millis() - started));
+#if defined(BOARD_METALIO_EINK4_PLUS)
+    else Serial.printf("LilygoDisplay: %s update, %u since a full refresh\n", driveAll ? "whole-screen" : "partial",
+                       unsigned(_partialsSinceFull));
+#endif
 }
 
 void LilygoDisplay::forceNextFull() {

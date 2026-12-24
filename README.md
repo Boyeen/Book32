@@ -22,7 +22,8 @@ with a few everyday apps, managed from a web page on your local network.
   ESP32-S31 (not limited to 16 kHz like the native Bluetooth). The
   headphones' buttons control playback and volume.
 - **Audiobooks** app with background playback, so you can listen while you
-  read.
+  read. Swipe up or down through the list; a long one gets a bar of letters to jump by
+  title.
 - **Reading settings** (tap the middle of a page) with sliders for text size,
   front light brightness and warmth, darker text options and full
   justification.
