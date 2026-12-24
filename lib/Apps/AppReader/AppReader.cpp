@@ -2395,6 +2395,8 @@ int swipeSteps(int dx) {
 void AppReader::openMenu() {
     if (!_textRenderer || !_epubLoader) return;
     _menuOpen = true;
+    _menuScreenChanged = true;
+    _chaptersShown = false;
     _menuLayoutChanged = false;
     _menuSettingsChanged = false;
     _needsRedraw = true;
@@ -2584,6 +2586,27 @@ void AppReader::menuSwipe(uint16_t x, uint16_t y, int dx) {
 #endif
 }
 
+// A changed value is a light partial update. Another screen, on the Metalio,
+// is a screen change: stronger, and counted towards its cleaning refresh
+// (partial updates alone left the book's text behind the list for good).
+// Opening the settings or Chapters is one clean flash, as a page full of text
+// shows through anything less; the pages of Chapters turn without.
+void AppReader::beginMenuDraw(Book32Display& display) {
+    const bool changed = _menuScreenChanged;
+    _menuScreenChanged = false;
+#if defined(BOARD_METALIO_EINK4_PLUS)
+    const bool opened = !_chaptersOpen || !_chaptersShown;
+    _chaptersShown = _chaptersOpen;
+    if (changed) {
+        if (opened) display.forceNextFull();
+        display.setFullWindow();
+        return;
+    }
+#endif
+    (void)changed;
+    display.setPartialWindow(0, 0, display.width(), display.height());
+}
+
 void AppReader::drawMenu() {
     if (_chaptersOpen) {
         drawChapters();
@@ -2602,7 +2625,7 @@ void AppReader::drawMenu() {
     snprintf(refreshText, sizeof(refreshText), _refreshEveryNPages == 1 ? "1 page" : "%d pages",
              _refreshEveryNPages);
 
-    display.setPartialWindow(0, 0, w, h);
+    beginMenuDraw(display);
     display.firstPage();
     do {
         display.fillScreen(GxEPD_WHITE);
@@ -2731,6 +2754,7 @@ void AppReader::openChapters() {
     if (points.empty()) return;  // no table of contents
     const ChapterLayout layout(SCREEN_WIDTH, SCREEN_HEIGHT);
     _chaptersOpen = true;
+    _menuScreenChanged = true;
     const int listRows = max(1, layout.rows - (_returnChapter >= 0 ? 1 : 0));
     _chaptersPage = max(0, currentTocPoint(points)) / listRows;  // the page with the chapter being read
     _needsRedraw = true;
@@ -2906,6 +2930,7 @@ void AppReader::turnChaptersPage(int step) {
     const int page = _chaptersPage + step;
     if (page < 0 || page >= max(1, (points + listRows - 1) / listRows)) return;
     _chaptersPage = page;
+    _menuScreenChanged = true;
     _needsRedraw = true;
 }
 
@@ -2914,6 +2939,7 @@ void AppReader::chaptersTouch(uint16_t x, uint16_t y) {
     if (AppHeader::hit(x, y)) {  // Back: the reading settings
         SoundMgr::getInstance().beep();
         _chaptersOpen = false;
+        _menuScreenChanged = true;
         _needsRedraw = true;
         return;
     }
@@ -2952,7 +2978,7 @@ void AppReader::drawChapters() {
     _chaptersPage = constrain(_chaptersPage, 0, pageCount - 1);
     const int current = currentTocPoint(points);
 
-    display.setPartialWindow(0, 0, w, h);
+    beginMenuDraw(display);
     display.firstPage();
     do {
         display.fillScreen(GxEPD_WHITE);

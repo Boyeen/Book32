@@ -357,7 +357,11 @@ void AppAudiobook::forceRedraw() {
 void AppAudiobook::draw() {
     if (!_needsRedraw) return;
     _needsRedraw = false;
-    if (++_partials > PARTIALS_PER_CLEAN) { _firstDraw = true; _panelOnly = false; }
+    if (++_partials > PARTIALS_PER_CLEAN) {
+        DisplayMgr::getInstance().getDisplay().forceNextFull();
+        _firstDraw = true;
+        _panelOnly = false;
+    }
     drawScreen(_panelOnly);
     _panelOnly = false;
 }

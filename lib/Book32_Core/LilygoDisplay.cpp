@@ -35,9 +35,12 @@ constexpr uint8_t FULL_PASSES = 5;
 // pass. CLEAR_SLOW cycles twice and showed as two flashes on every full refresh.
 constexpr int FULL_CLEAR = CLEAR_FAST;
 // Screen changes (a new page, a menu) refresh without a flash; a real full
-// refresh comes once this many refreshes have built up, as the vendor's
-// default "full refresh interval" of 15.
-constexpr uint16_t PARTIALS_PER_FULL = 15;
+// refresh comes once this many refreshes have built up (the vendor's default
+// "full refresh interval" is 15; less here, as only changed pixels are driven).
+constexpr uint16_t PARTIALS_PER_FULL = 8;
+// Passes of such a screen change: more than a partial's 4, so the old screen
+// leaves less of a shadow.
+constexpr uint8_t SCREEN_PASSES = 6;
 #else
 constexpr int FULL_CLEAR = CLEAR_SLOW;
 #endif
@@ -155,12 +158,15 @@ void LilygoDisplay::refresh(bool partial) {
     if (!_ready) return;
     copyCanvas(getBuffer());
 #if defined(BOARD_METALIO_EINK4_PLUS)
-    bool driveAll = false;
+    bool screenChange = false;
     if (!partial && !_fullDue && _partialsSinceFull < PARTIALS_PER_FULL) {
-        // A screen change inside the budget: no flash. Every pixel is driven
-        // (the inverse reference below), so the old screen leaves no ghost.
+        // A screen change inside the budget: no flash. Only the pixels that
+        // change are driven. (Driving every pixel hid the old screen better,
+        // but pushed white onto white each time: after a few quick pages the
+        // charge built up, and the background sank to grey once the power went
+        // off, all but the pixels that had just been black.)
         partial = true;
-        driveAll = true;
+        screenChange = true;
     }
     if (partial) {
         ++_partialsSinceFull;
@@ -168,10 +174,8 @@ void LilygoDisplay::refresh(bool partial) {
         _partialsSinceFull = 0;
         _fullDue = false;
     }
-    if ((_forceFull || driveAll) && partial) {
-#else
-    if (_forceFull && partial) {
 #endif
+    if (_forceFull && partial) {
         // The reference is a 4-bit (grayscale) image. Instead of a flashing
         // full refresh, the inverse of the new frame becomes the reference,
         // so this partial drives every pixel and clears the grays.
@@ -181,15 +185,19 @@ void LilygoDisplay::refresh(bool partial) {
     }
     _forceFull = false;
     const uint32_t started = millis();
-    const bool morePasses = partial && !_gaming && _partialPasses != 4;
-    if (morePasses) _panel.setPasses(_partialPasses, FULL_PASSES);
+    uint8_t passes = _partialPasses;
+#if defined(BOARD_METALIO_EINK4_PLUS)
+    if (screenChange) passes = max(passes, SCREEN_PASSES);
+#endif
+    const bool morePasses = partial && !_gaming && passes != 4;
+    if (morePasses) _panel.setPasses(passes, FULL_PASSES);
     int result = partial ? _panel.partialUpdate(_gaming)
                          : _panel.fullUpdate(FULL_CLEAR, false);
     if (morePasses) _panel.setPasses(4, FULL_PASSES);
     checkResult(result);
     if (!partial) Serial.printf("LilygoDisplay: full refresh %lu ms\n", (unsigned long)(millis() - started));
 #if defined(BOARD_METALIO_EINK4_PLUS)
-    else Serial.printf("LilygoDisplay: %s update, %u since a full refresh\n", driveAll ? "whole-screen" : "partial",
+    else Serial.printf("LilygoDisplay: %s update, %u since a full refresh\n", screenChange ? "screen change" : "partial",
                        unsigned(_partialsSinceFull));
 #endif
 }

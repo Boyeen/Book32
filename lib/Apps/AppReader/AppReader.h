@@ -173,6 +173,11 @@ private:
     // The chapter list, a page inside the menu: the table of contents.
     bool _chaptersOpen = false;
     int _chaptersPage = 0;
+    // The menu shows a different screen (opened, Chapters, another page of
+    // them), not a changed value: beginMenuDraw() clears the old one properly.
+    bool _menuScreenChanged = false;
+    bool _chaptersShown = false;  // the menu as last drawn was Chapters
+    void beginMenuDraw(Book32Display& display);
     void openChapters();
     void chaptersTouch(uint16_t x, uint16_t y);
     void turnChaptersPage(int step);
