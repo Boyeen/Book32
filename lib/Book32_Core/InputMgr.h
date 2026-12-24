@@ -51,7 +51,7 @@ public:
     void clearCallback() { callback = nullptr; }
     void setTouchCallback(TouchCallback cb) { touchCallback = cb; }
     void clearTouchCallback() { touchCallback = nullptr; }
-    // A mostly sideways swipe on the screen: where it started and how far it
+    // A sideways swipe (within 45 degrees) on the screen: where it started and how far it
     // went (portrait pixels; dx > 0 is to the right). Only apps that set it
     // get swipes; otherwise a moved touch is ignored, as before.
     using SwipeCallback = std::function<void(uint16_t x, uint16_t y, int dx, int dy)>;
@@ -86,6 +86,7 @@ private:
     StickyTouch touch;
     bool _touchDown = false;
     bool _touchMoved = false;
+    bool _touchMulti = false;  // a second finger was down during this touch
     uint16_t _touchStartX = 0;
     uint16_t _touchStartY = 0;
     uint16_t _touchLastX = 0;

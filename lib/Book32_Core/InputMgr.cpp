@@ -888,6 +888,7 @@ void InputMgr::touchState(bool touching, uint16_t nativeX, uint16_t nativeY, uns
         if (!_touchDown) {
             _touchDown = true;
             _touchMoved = false;
+            _touchMulti = false;
             _touchStartX = _touchLastX = x;
             _touchStartY = _touchLastY = y;
             _touchStartedAt = at;
@@ -899,12 +900,17 @@ void InputMgr::touchState(bool touching, uint16_t nativeX, uint16_t nativeY, uns
                 _touchMoved = true;
             }
         }
+#if BOOK32_HAS_MULTITOUCH
+        if (_pointCount > 1) _touchMulti = true;
+#endif
     } else if (_touchDown) {
         unsigned long held = at - _touchStartedAt;
         _touchDown = false;
         const int dx = int(_touchLastX) - int(_touchStartX), dy = int(_touchLastY) - int(_touchStartY);
-        // A sideways swipe: at least 50 px, mostly horizontal, under 3 s.
-        const bool swipe = _touchMoved && held < 3000 && abs(dx) >= 50 && abs(dx) * 2 > abs(dy) * 3;
+        // A sideways swipe: at least 50 px, more across than up or down (a
+        // thumb's swipe is an arc), under 3 s. One finger only: with a thumb
+        // resting on the glass, the first point can jump between fingers.
+        const bool swipe = _touchMoved && !_touchMulti && held < 3000 && abs(dx) >= 50 && abs(dx) > abs(dy);
         if (!swipe && (_touchMoved || held >= 1200))
             Serial.printf("Touch: lift ignored (%s, held %lu ms)\n", _touchMoved ? "moved" : "long", held);
         if (int32_t(_touchStartedAt - _touchCutoff) < 0) {

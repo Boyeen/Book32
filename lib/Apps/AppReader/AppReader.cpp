@@ -580,6 +580,9 @@ void AppReader::start() {
     InputMgr::getInstance().setCallback(std::bind(&AppReader::handleInput, this, std::placeholders::_1));
     InputMgr::getInstance().setTouchCallback(std::bind(&AppReader::handleTouch, this,
                                                        std::placeholders::_1, std::placeholders::_2));
+#if BOOK32_HAS_TOUCH
+    InputMgr::getInstance().setSwipeCallback([this](uint16_t x, uint16_t y, int dx, int dy) { handleSwipe(x, y, dx, dy); });
+#endif
 
     if (_resumeSavedBookOnStart) {
         _resumeSavedBookOnStart = false;
@@ -1065,6 +1068,28 @@ void AppReader::handleTouch(uint16_t x, uint16_t y) {
     SoundMgr::getInstance().beep();
     if (!openBook(_books[book].path)) showOpenFailure(_books[book].title);
 }
+
+#if BOOK32_HAS_TOUCH
+// In a book: a swipe left is the next page, right the previous one, started
+// anywhere on the page. The Chapters list turns the same way; in the reading
+// settings a swipe moves the sliders. (Picture books follow the fingers
+// themselves: pollPageGestures.)
+void AppReader::handleSwipe(uint16_t x, uint16_t y, int dx, int dy) {
+    if (_state != VIEW_READING) return;
+#if BOOK32_HAS_PAGE_BOOKS
+    if (_pageBook) return;
+#endif
+    const bool forward = dx < 0;
+    if (_menuOpen) {
+        if (_chaptersOpen) turnChaptersPage(forward ? 1 : -1);
+        else if (abs(dx) * 2 > abs(dy) * 3) menuSwipe(x, y, dx);  // sliders: clearly sideways only
+        return;
+    }
+    _pageTurnStartedAt = millis();
+    if (forward) nextPage();
+    else prevPage();
+}
+#endif
 
 int AppReader::libraryPages() const {
     const int per = booksPerPage();
@@ -2372,16 +2397,12 @@ void AppReader::openMenu() {
     _menuSettingsChanged = false;
     _needsRedraw = true;
     _chaptersOpen = false;
-    InputMgr::getInstance().setSwipeCallback([this](uint16_t x, uint16_t y, int dx, int) {
-        if (_menuOpen && !_chaptersOpen) menuSwipe(x, y, dx);
-    });
 }
 
 void AppReader::closeMenu() {
     if (!_menuOpen) return;
     _menuOpen = false;
     _chaptersOpen = false;
-    InputMgr::getInstance().clearSwipeCallback();
     if (_menuLayoutChanged || _menuSettingsChanged) saveSettings();
     // The page keeps its starting position; a new size or font only moves
     // where it ends, so the saved page starts for the old layout go.
@@ -2876,6 +2897,16 @@ void AppReader::clearReturnIfPassed() {
     }
 }
 
+void AppReader::turnChaptersPage(int step) {
+    const ChapterLayout layout(SCREEN_WIDTH, SCREEN_HEIGHT);
+    const int points = _epubLoader ? static_cast<int>(_epubLoader->getTocPoints().size()) : 0;
+    const int listRows = max(1, layout.rows - (_returnChapter >= 0 ? 1 : 0));
+    const int page = _chaptersPage + step;
+    if (page < 0 || page >= max(1, (points + listRows - 1) / listRows)) return;
+    _chaptersPage = page;
+    _needsRedraw = true;
+}
+
 void AppReader::chaptersTouch(uint16_t x, uint16_t y) {
     const ChapterLayout layout(SCREEN_WIDTH, SCREEN_HEIGHT);
     if (AppHeader::hit(x, y)) {  // Back: the reading settings
@@ -2887,15 +2918,8 @@ void AppReader::chaptersTouch(uint16_t x, uint16_t y) {
     const std::vector<EpubLoader::TocPoint> points = _epubLoader ? _epubLoader->getTocPoints()
                                                                  : std::vector<EpubLoader::TocPoint>();
     const int listRows = max(1, layout.rows - (_returnChapter >= 0 ? 1 : 0));
-    const int pageCount = max(1, (static_cast<int>(points.size()) + listRows - 1) / listRows);
-    if (layout.prev.contains(x, y)) {
-        if (_chaptersPage > 0) { --_chaptersPage; _needsRedraw = true; }
-        return;
-    }
-    if (layout.next.contains(x, y)) {
-        if (_chaptersPage + 1 < pageCount) { ++_chaptersPage; _needsRedraw = true; }
-        return;
-    }
+    if (layout.prev.contains(x, y)) { turnChaptersPage(-1); return; }
+    if (layout.next.contains(x, y)) { turnChaptersPage(1); return; }
     if (y < layout.top || y >= layout.top + layout.rows * layout.rowH) return;
     int row = (y - layout.top) / layout.rowH;
     if (_returnChapter >= 0) {  // the first row: back to the place being read

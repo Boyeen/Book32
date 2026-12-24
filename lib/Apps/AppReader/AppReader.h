@@ -49,6 +49,7 @@ public:
     void resumeSavedBookOnStart();
     void handleInput(InputAction action);
     void handleTouch(uint16_t x, uint16_t y);
+    void handleSwipe(uint16_t x, uint16_t y, int dx, int dy);
     void forceRedraw() override;
 
     // Apply a new reading font size (pixels, ReaderFontSize) live. Safe to call
@@ -174,6 +175,7 @@ private:
     int _chaptersPage = 0;
     void openChapters();
     void chaptersTouch(uint16_t x, uint16_t y);
+    void turnChaptersPage(int step);
     void drawChapters();
     int currentTocPoint(const std::vector<EpubLoader::TocPoint>& points) const;
     void jumpToTocPoint(const EpubLoader::TocPoint& point);
