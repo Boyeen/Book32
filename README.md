@@ -9,12 +9,12 @@
 InkDeck turns the Metalio E-Ink 4 Plus into an eReader and audiobook player
 with a few everyday apps, managed from a web page on your local network.
 
-<!-- Screenshots: put photos in docs/screenshots/ and uncomment.
 | | | |
 | --- | --- | --- |
-| ![Reading](docs/screenshots/reading.jpg) | ![Reading settings](docs/screenshots/reading-settings.jpg) | ![Chapters](docs/screenshots/chapters.jpg) |
-| ![Audiobooks](docs/screenshots/audiobooks.jpg) | ![TakeFive](docs/screenshots/takefive.jpg) | ![Main menu](docs/screenshots/menu.jpg) |
--->
+| ![A book page](docs/screenshots/reading.png) | ![Reading settings](docs/screenshots/reading-settings.png) | ![Chapters list](docs/screenshots/chapters.png) |
+| ![Audiobooks](docs/screenshots/audiobooks.png) | ![TakeFive word game](docs/screenshots/takefive.png) | ![Main menu](docs/screenshots/menu.png) |
+
+*Screenshots taken from the device's own screen. The book pages are from public-domain books (Project Gutenberg).*
 
 ## What this fork adds
 
