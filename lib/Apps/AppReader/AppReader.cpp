@@ -1595,6 +1595,9 @@ void AppReader::draw() {
 
 void AppReader::drawLoadingScreen(const char* title, const char* status, uint8_t progress, bool fullRefresh) {
     Book32Display& display = DisplayMgr::getInstance().getDisplay();
+#if BOOK32_PARALLEL_EPD
+    const LilygoDisplay::OwnCleaning ownCleaning(display);  // gone in a moment: no flash of its own
+#endif
     FontMgr& fontMgr = FontMgr::getInstance();
     const int barWidth = display.width() - 100;
     const int barHeight = 28;
@@ -1616,6 +1619,9 @@ void AppReader::drawLoadingScreen(const char* title, const char* status, uint8_t
         snprintf(percentText, sizeof(percentText), "%u%%", static_cast<unsigned>(progress));
         fontMgr.drawTextCentered(display, percentText, barY + 72, FONT_SIZE_SUBTITLE, GxEPD_BLACK);
     } while (display.nextPage());
+#if BOOK32_PARALLEL_EPD
+    display.oweClean();
+#endif
 }
 
 // A shelf plank: a solid top edge over a 50% wood-grain band.
@@ -1906,6 +1912,9 @@ void AppReader::drawShelfGrays(Book32Display& display, const std::vector<ShelfGr
 void AppReader::drawReading() {
     DisplayMgr& dispMgr = DisplayMgr::getInstance();
     Book32Display& display = dispMgr.getDisplay();
+#if BOOK32_PARALLEL_EPD
+    const LilygoDisplay::OwnCleaning ownCleaning(display);  // the reader's every-N-pages setting
+#endif
     const unsigned long drawStartedAt = millis();
 
     int flipDirection = 0;
@@ -2968,6 +2977,9 @@ void AppReader::chaptersTouch(uint16_t x, uint16_t y) {
 
 void AppReader::drawChapters() {
     Book32Display& display = DisplayMgr::getInstance().getDisplay();
+#if BOOK32_PARALLEL_EPD
+    const LilygoDisplay::OwnCleaning ownCleaning(display);  // see beginMenuDraw
+#endif
     FontMgr& fonts = FontMgr::getInstance();
     const int w = display.width(), h = display.height();
     const ChapterLayout layout(w, h);

@@ -468,6 +468,9 @@ void AppReader::renderLiveView(uint8_t* out, const PageView& view) {
 
 void AppReader::drawPageBook(bool preview) {
     Book32Display& display = DisplayMgr::getInstance().getDisplay();
+#if BOOK32_PARALLEL_EPD
+    const LilygoDisplay::OwnCleaning ownCleaning(display);  // the every-N-pages setting
+#endif
     const int screenW = display.width(), screenH = display.height();
     const unsigned long startedAt = millis();
     BatteryMgr::getInstance().resetIdleTimer();

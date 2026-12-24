@@ -143,6 +143,8 @@ String findAudiobookRoot() {
 // --- Lifecycle ----------------------------------------------------------------
 
 void AppAudiobook::start() {
+    // One clean flash on opening: the menu's icons showed through otherwise.
+    DisplayMgr::getInstance().getDisplay().forceNextFull();
     const uint32_t startedAt = millis();
     _root = findAudiobookRoot();
     Serial.printf("Audiobooks: root found in %u ms\n", unsigned(millis() - startedAt));
@@ -455,6 +457,9 @@ void AppAudiobook::handleTouch(uint16_t x, uint16_t y) {
 
 void AppAudiobook::drawScreen(bool panelOnly) {
     Book32Display& display = DisplayMgr::getInstance().getDisplay();
+#if BOOK32_PARALLEL_EPD
+    const LilygoDisplay::OwnCleaning ownCleaning(display);  // PARTIALS_PER_CLEAN
+#endif
     FontMgr& fonts = FontMgr::getInstance();
     const int w = display.width(), h = display.height();
     const int panelTop = h - panelHeight();
@@ -468,6 +473,8 @@ void AppAudiobook::drawScreen(bool panelOnly) {
     const String playingName = p.partName();
 
     const bool listChanged = _folder != _drawnFolder || _top != _drawnTop || _group != _drawnGroup;
+    // Into or out of a folder: a flash, as another screen. Pages of one list turn without.
+    if (!panelOnly && _folder != _drawnFolder) display.forceNextFull();
     if (!panelOnly) { _drawnFolder = _folder; _drawnTop = _top; _drawnGroup = _group; }
     if (_firstDraw || (!panelOnly && listChanged)) {
         display.setFullWindow();

@@ -41,6 +41,14 @@ constexpr uint16_t PARTIALS_PER_FULL = 8;
 // Passes of such a screen change: more than a partial's 4, so the old screen
 // leaves less of a shadow.
 constexpr uint8_t SCREEN_PASSES = 6;
+// Every black pixel turned white leaves a faint shadow. An update that wipes
+// this many (1.5% of the screen) replaces a screen, rather than changing a
+// value or a key; it flashes once twice that has been wiped since the last flash:
+// at once after icons, covers, a page of text or a full settings list. (Three
+// times left the Settings list plainly visible behind Wi-Fi Setup.)
+constexpr uint32_t CANVAS_PIXELS = uint32_t(LilygoLayout::CANVAS_W) * LilygoLayout::CANVAS_H;
+constexpr uint32_t WIPED_SCREEN = CANVAS_PIXELS * 15 / 1000;
+constexpr uint32_t WIPED_LIMIT = WIPED_SCREEN * 2;
 #else
 constexpr int FULL_CLEAR = CLEAR_SLOW;
 #endif
@@ -150,6 +158,22 @@ void LilygoDisplay::quickRefresh() {
     _panel.setPasses(4, FULL_PASSES);
 }
 
+uint32_t LilygoDisplay::noteShown() {
+    constexpr size_t BYTES = size_t(LilygoLayout::PITCH) * LilygoLayout::CANVAS_H;
+    const uint8_t* canvas = getBuffer();
+    if (!canvas) return 0;
+    if (!_shown) {
+        _shown = static_cast<uint8_t*>(ps_malloc(BYTES));
+        if (!_shown) return 0;
+        memcpy(_shown, canvas, BYTES);
+        return 0;
+    }
+    uint32_t wiped = 0;  // black (0) before, white (1) now
+    for (size_t i = 0; i < BYTES; ++i) wiped += __builtin_popcount(uint8_t(~_shown[i] & canvas[i]));
+    memcpy(_shown, canvas, BYTES);
+    return wiped;
+}
+
 void LilygoDisplay::refresh(bool partial) {
     if (!_ready || !getBuffer() || !_panel.currentBuffer()) return;
     ++_refreshCount;
@@ -159,6 +183,16 @@ void LilygoDisplay::refresh(bool partial) {
     copyCanvas(getBuffer());
 #if defined(BOARD_METALIO_EINK4_PLUS)
     bool screenChange = false;
+    const uint32_t wiped = _gaming ? 0 : noteShown();
+    _wipedSinceFull += wiped;
+    if (!_gaming && !_ownCleaning && _cleanOwed) {
+        partial = false;
+        _fullDue = true;
+    }
+    if (!_gaming && !_ownCleaning && wiped >= WIPED_SCREEN) {
+        partial = false;  // another screen, whatever the app asked for
+        if (_wipedSinceFull >= WIPED_LIMIT) _fullDue = true;
+    }
     if (!partial && !_fullDue && _partialsSinceFull < PARTIALS_PER_FULL) {
         // A screen change inside the budget: no flash. Only the pixels that
         // change are driven. (Driving every pixel hid the old screen better,
@@ -172,6 +206,8 @@ void LilygoDisplay::refresh(bool partial) {
         ++_partialsSinceFull;
     } else {
         _partialsSinceFull = 0;
+        _wipedSinceFull = 0;
+        _cleanOwed = false;
         _fullDue = false;
     }
 #endif
@@ -197,8 +233,15 @@ void LilygoDisplay::refresh(bool partial) {
     checkResult(result);
     if (!partial) Serial.printf("LilygoDisplay: full refresh %lu ms\n", (unsigned long)(millis() - started));
 #if defined(BOARD_METALIO_EINK4_PLUS)
-    else Serial.printf("LilygoDisplay: %s update, %u since a full refresh\n", screenChange ? "screen change" : "partial",
-                       unsigned(_partialsSinceFull));
+    else Serial.printf("LilygoDisplay: %s update, %u since a full refresh, wiped %lu (%lu)\n",
+                       screenChange ? "screen change" : "partial", unsigned(_partialsSinceFull), (unsigned long)wiped,
+                       (unsigned long)_wipedSinceFull);
+#endif
+}
+
+void LilygoDisplay::oweClean() {
+#if defined(BOARD_METALIO_EINK4_PLUS)
+    if (_wipedSinceFull >= WIPED_LIMIT) _cleanOwed = true;
 #endif
 }
 
@@ -280,6 +323,9 @@ bool LilygoDisplay::drawGrayCover(uint8_t* gray, int x, int y, int w, int h) {
     }
 #if defined(BOARD_METALIO_EINK4_PLUS)
     _partialsSinceFull = 0;  // as good as a full refresh
+    noteShown();
+    _wipedSinceFull = 0;
+    _cleanOwed = false;
     _fullDue = false;
 #endif
     _panel.setMode(BB_MODE_1BPP);

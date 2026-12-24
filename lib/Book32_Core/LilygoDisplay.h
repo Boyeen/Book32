@@ -26,6 +26,21 @@ public:
     // until enough refreshes have built up; this makes the next one a real,
     // flashing full refresh (the reader's every-N-pages clean, after a game).
     void forceNextFull();
+    // Metalio: any other screen that replaces a good part of what was shown
+    // gets a clean flash by itself (refresh()). Views that turn many pages and
+    // do their own cleaning (book pages, Chapters, Audiobooks) hold this while
+    // they draw, so turning a page doesn't flash each time.
+    struct OwnCleaning {
+        LilygoDisplay& display;
+        const bool was;
+        explicit OwnCleaning(LilygoDisplay& d, bool on = true) : display(d), was(d._ownCleaning) { d._ownCleaning = on || was; }
+        ~OwnCleaning() { display._ownCleaning = was; }
+        OwnCleaning(const OwnCleaning&) = delete;
+        OwnCleaning& operator=(const OwnCleaning&) = delete;
+    };
+    // After a brief screen (a loading message) drawn under OwnCleaning: the
+    // flash it skipped comes with the screen that follows it instead.
+    void oweClean();
     // Clears the drawing, and with it the list of buttons on it (TouchFeedback.h).
     void fillScreen(uint16_t color);
     // Touch feedback: whether a quick black-and-white partial refresh can be
@@ -124,6 +139,13 @@ private:
     bool _forceFull = false;  // the panel buffers hold a 4-bit image
     bool _fullDue = false;    // the next refresh(false) flashes (forceNextFull)
     uint16_t _partialsSinceFull = 0;
+    bool _ownCleaning = false;
+    bool _cleanOwed = false;  // see oweClean
+    // The canvas as last shown (also under a grayscale image, whose panel
+    // buffers can't be compared), and the black wiped off since the last flash.
+    uint8_t* _shown = nullptr;
+    uint32_t _wipedSinceFull = 0;
+    uint32_t noteShown();  // takes the canvas as shown; returns the pixels wiped
     // Game video time since the last deep clean (ms): long scanning leaves
     // charge in the panel that a normal full refresh doesn't clear.
     uint32_t _videoMs = 0, _videoStartedAt = 0;
