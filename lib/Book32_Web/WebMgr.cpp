@@ -924,7 +924,7 @@ void WebMgr::setupEndpoints() {
     server->on("/api/check_update", HTTP_GET, [](AsyncWebServerRequest *request) {
         if (!s_webUpdateCheckRunning.exchange(true)) {
             Serial.println("Checking for updates...");
-            if (xTaskCreatePinnedToCore(webUpdateCheckTask, "WebUpdateCheck", 8192, nullptr, 1,
+            if (xTaskCreatePinnedToCore(webUpdateCheckTask, "WebUpdateCheck", 12288, nullptr, 1,
                                         nullptr, tskNO_AFFINITY) != pdPASS) {
                 s_webUpdateCheckRunning = false;
                 request->send(503, "application/json", "{\"error\":\"Busy, try again\"}");

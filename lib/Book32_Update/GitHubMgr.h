@@ -25,4 +25,6 @@ public:
 
 private:
     GitHubMgr();
+    bool installAsset(const char* url, int command, const char* name, bool restartAfter, int step, int totalSteps);
+    String _lastError;  // why the last update was not installed
 };

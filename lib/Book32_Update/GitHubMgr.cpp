@@ -58,6 +58,20 @@ static void drawOTAProgress(int progress, const char* title, const char* status)
     } while (display.nextPage());
 }
 
+// A message on its own, before the download and when it fails.
+static void drawOTAMessage(const char* title, const char* text, const char* more = nullptr) {
+    auto& display = DisplayMgr::getInstance().getDisplay();
+    auto& fontMgr = FontMgr::getInstance();
+    const int y = display.height() / 2;
+    display.setPartialWindow(0, 0, display.width(), display.height());
+    display.firstPage();
+    do {
+        display.fillScreen(GxEPD_WHITE);
+        fontMgr.drawTextCentered(display, title, y - 60, FONT_SIZE_TITLE, GxEPD_BLACK);
+        fontMgr.drawTextCentered(display, text, y, FONT_SIZE_BODY, GxEPD_BLACK);
+        if (more) fontMgr.drawTextCentered(display, more, y + 40, FONT_SIZE_BODY, GxEPD_BLACK);
+    } while (display.nextPage());
+}
 
 GitHubMgr::GitHubMgr() {}
 
@@ -81,7 +95,11 @@ UpdateInfo GitHubMgr::checkUpdate(const char* currentVersion) {
     NetworkWork::Lease network;
     if (!network) return info;
     WiFiClientSecure client;
-    client.setInsecure(); // Same public-update policy as HTTPClient's URL overload.
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    client.useBuiltinCACertBundle();  // the reply names the files to install
+#else
+    client.setInsecure();
+#endif
     client.setHandshakeTimeout(5);
 #endif
 
@@ -171,201 +189,103 @@ UpdateInfo GitHubMgr::checkUpdate(const char* currentVersion) {
     return info;
 }
 
-bool GitHubMgr::performFirmwareUpdate(const char* url, bool restartAfter, int step, int totalSteps) {
+// Downloads one release file straight into its partition (U_FLASH or U_SPIFFS).
+// On failure, _lastError says why in words for the screen.
+bool GitHubMgr::installAsset(const char* url, int command, const char* name, bool restartAfter, int step,
+                             int totalSteps) {
+    _lastError = "Wi-Fi is not connected";
     if (WiFi.status() != WL_CONNECTED) return false;
+    Serial.printf("Update: downloading %s from %s\n", name, url);
 
-    Serial.printf("Downloading firmware from: %s\n", url);
-
-    // Build title with step indicator if provided
     char title[64];
-    if (totalSteps > 1) {
-        snprintf(title, sizeof(title), "Firmware (%d/%d)", step, totalSteps);
-    } else {
-        snprintf(title, sizeof(title), "Firmware Update");
-    }
+    if (totalSteps > 1) snprintf(title, sizeof(title), "%s (%d/%d)", name, step, totalSteps);
+    else snprintf(title, sizeof(title), "%s Update", name);
 
     HTTPClient http;
     http.begin(url);
+    // Without a rule for whom to trust, the library refuses every https
+    // connection: updates up to 1.6.1 never started downloading.
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    http.useBuiltinCACertBundle();
+#endif
     http.setUserAgent("InkDeck-ESP32");
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    http.setTimeout(30000);  // 30 second timeout for large downloads
-
+    http.setTimeout(30000);
     http.addHeader("Accept", "application/octet-stream");
 
-    int httpCode = http.GET();
-    if (httpCode == HTTP_CODE_OK) {
-        int contentLength = http.getSize();
-        Serial.printf("Firmware size: %d bytes\n", contentLength);
+    const int httpCode = http.GET();
+    const int size = http.getSize();
+    if (httpCode != HTTP_CODE_OK || size <= 0) {
+        Serial.printf("Update: %s download failed: %d (%s), size %d\n", name, httpCode,
+                      HTTPClient::errorToString(httpCode).c_str(), size);
+        _lastError = String("The download did not start (") + httpCode + ")";
+        http.end();
+        return false;
+    }
+    if (!Update.begin(size, command)) {
+        Serial.printf("Update: cannot install %s: %s\n", name, Update.errorString());
+        _lastError = "There is no room for the update";
+        http.end();
+        return false;
+    }
+    drawOTAProgress(0, title, "Downloading...");
 
-        if (!Update.begin(contentLength, U_FLASH)) {
-            Serial.println("Not enough space for firmware update");
+    auto* stream = http.getStreamPtr();
+    constexpr unsigned long STALLED_MS = 30000;
+    uint8_t buff[4096];
+    int written = 0, shown = 0;
+    unsigned long lastDataAt = millis();
+    while (written < size) {
+        const int available = stream->available();
+        if (available <= 0) {
+            if (millis() - lastDataAt > STALLED_MS) break;
+            delay(1);
+            continue;
+        }
+        const size_t bytesRead = stream->readBytes(buff, min(size_t(available), min(sizeof(buff), size_t(size - written))));
+        if (!bytesRead) continue;
+        lastDataAt = millis();
+        if (Update.write(buff, bytesRead) != bytesRead) {
+            Serial.printf("Update: write error: %s\n", Update.errorString());
+            _lastError = "The update could not be saved";
+            Update.abort();
             http.end();
             return false;
         }
-
-        // Show initial progress on display
-        drawOTAProgress(0, title, "Downloading...");
-
-        WiFiClient *stream = http.getStreamPtr();
-
-        // Use chunked download with periodic yields to prevent watchdog
-        uint8_t buff[4096];
-        size_t written = 0;
-        int lastProgress = 0;
-
-        while (written < contentLength) {
-            // Read chunk
-            size_t available = stream->available();
-            if (available == 0) {
-                delay(1);  // Yield to other tasks
-                continue;
-            }
-
-            size_t toRead = min(available, sizeof(buff));
-            size_t bytesRead = stream->readBytes(buff, toRead);
-
-            if (bytesRead > 0) {
-                size_t bytesWritten = Update.write(buff, bytesRead);
-                if (bytesWritten != bytesRead) {
-                    Serial.println("Write error during update");
-                    Update.abort();
-                    http.end();
-                    return false;
-                }
-                written += bytesWritten;
-
-                // Progress and yield every ~5%
-                int progress = (written * 100) / contentLength;
-                if (progress / 5 > lastProgress / 5) {
-                    Serial.printf("Progress: %d%%\n", progress);
-                    drawOTAProgress(progress, title, "Downloading...");
-                    lastProgress = progress;
-                }
-
-                // Yield frequently to feed watchdog
-                yield();
-            }
+        written += bytesRead;
+        const int progress = int(int64_t(written) * 100 / size);
+        if (progress / 5 > shown / 5) {
+            Serial.printf("Update: %s %d%%\n", name, progress);
+            drawOTAProgress(progress, title, "Downloading...");
+            shown = progress;
         }
-
-        if (written == contentLength) {
-            Serial.println("Firmware written successfully");
-            drawOTAProgress(100, title, "Installing...");
-            if (Update.end()) {
-                Serial.println("Firmware update complete");
-                drawOTAProgress(100, title, "Complete!");
-                delay(500);
-                http.end();
-                if (restartAfter) {
-                    Serial.println("Restarting...");
-                    ESP.restart();
-                }
-                return true;
-            }
-        } else {
-            Serial.printf("Firmware write failed. Written: %d / %d\n", written, contentLength);
-        }
-    } else {
-        Serial.printf("Firmware download failed: %d\n", httpCode);
+        yield();
     }
     http.end();
-    return false;
+    if (written < size) {
+        Serial.printf("Update: %s stopped at %d of %d bytes\n", name, written, size);
+        _lastError = "The download stopped part way";
+        Update.abort();
+        return false;
+    }
+    drawOTAProgress(100, title, "Installing...");
+    if (!Update.end()) {
+        Serial.printf("Update: %s check failed: %s\n", name, Update.errorString());
+        _lastError = "The downloaded file was damaged";
+        return false;
+    }
+    Serial.printf("Update: %s installed\n", name);
+    if (restartAfter) ESP.restart();
+    return true;
 }
 
+bool GitHubMgr::performFirmwareUpdate(const char* url, bool restartAfter, int step, int totalSteps) {
+    return installAsset(url, U_FLASH, "Firmware", restartAfter, step, totalSteps);
+}
+
+// U_SPIFFS is used for both SPIFFS and LittleFS partitions.
 bool GitHubMgr::performFilesystemUpdate(const char* url, bool restartAfter, int step, int totalSteps) {
-    if (WiFi.status() != WL_CONNECTED) return false;
-
-    Serial.printf("Downloading filesystem from: %s\n", url);
-
-    // Build title with step indicator if provided
-    char title[64];
-    if (totalSteps > 1) {
-        snprintf(title, sizeof(title), "Web Interface (%d/%d)", step, totalSteps);
-    } else {
-        snprintf(title, sizeof(title), "Web Interface Update");
-    }
-
-    HTTPClient http;
-    http.begin(url);
-    http.setUserAgent("InkDeck-ESP32");
-    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    http.setTimeout(30000);  // 30 second timeout for large downloads
-
-    http.addHeader("Accept", "application/octet-stream");
-
-    int httpCode = http.GET();
-    if (httpCode == HTTP_CODE_OK) {
-        int contentLength = http.getSize();
-        Serial.printf("Filesystem size: %d bytes\n", contentLength);
-
-        // U_SPIFFS is used for both SPIFFS and LittleFS partitions
-        if (!Update.begin(contentLength, U_SPIFFS)) {
-            Serial.println("Not enough space for filesystem update");
-            http.end();
-            return false;
-        }
-
-        // Show initial progress on display
-        drawOTAProgress(0, title, "Downloading...");
-
-        WiFiClient *stream = http.getStreamPtr();
-
-        // Use chunked download with periodic yields to prevent watchdog
-        uint8_t buff[4096];
-        size_t written = 0;
-        int lastProgress = 0;
-
-        while (written < contentLength) {
-            size_t available = stream->available();
-            if (available == 0) {
-                delay(1);
-                continue;
-            }
-
-            size_t toRead = min(available, sizeof(buff));
-            size_t bytesRead = stream->readBytes(buff, toRead);
-
-            if (bytesRead > 0) {
-                size_t bytesWritten = Update.write(buff, bytesRead);
-                if (bytesWritten != bytesRead) {
-                    Serial.println("Write error during filesystem update");
-                    Update.abort();
-                    http.end();
-                    return false;
-                }
-                written += bytesWritten;
-
-                int progress = (written * 100) / contentLength;
-                if (progress / 5 > lastProgress / 5) {
-                    Serial.printf("FS Progress: %d%%\n", progress);
-                    drawOTAProgress(progress, title, "Downloading...");
-                    lastProgress = progress;
-                }
-                yield();
-            }
-        }
-
-        if (written == contentLength) {
-            Serial.println("Filesystem written successfully");
-            drawOTAProgress(100, title, "Installing...");
-            if (Update.end()) {
-                Serial.println("Filesystem update complete");
-                drawOTAProgress(100, title, "Complete!");
-                delay(500);
-                http.end();
-                if (restartAfter) {
-                    Serial.println("Restarting...");
-                    ESP.restart();
-                }
-                return true;
-            }
-        } else {
-            Serial.printf("Filesystem write failed. Written: %d / %d\n", written, contentLength);
-        }
-    } else {
-        Serial.printf("Filesystem download failed: %d\n", httpCode);
-    }
-    http.end();
-    return false;
+    return installAsset(url, U_SPIFFS, "Web Interface", restartAfter, step, totalSteps);
 }
 
 // The update chosen on the device itself (Book32's Update button).
@@ -377,6 +297,7 @@ bool GitHubMgr::performFilesystemUpdate(const char* url, bool restartAfter, int 
 // firmware, so the two cannot end up at different versions.
 void GitHubMgr::triggerUpdate(const char* currentVersion) {
     Serial.println("Triggering Update Check...");
+    drawOTAMessage("Updating InkDeck", "Checking for the update...", "Please leave the device on");
     FullSpeedHold fullSpeed;  // taken here, on the main loop, which then waits below
     struct Job { const char* version; std::atomic<bool> done; };
     static Job job;
@@ -389,10 +310,13 @@ void GitHubMgr::triggerUpdate(const char* currentVersion) {
             vTaskDelete(nullptr);
         }, "OTA_Task", 16384, &job, 1, nullptr, 1) != pdPASS) {
         Serial.println("Update: could not start the update task");
-        return;
+        _lastError = "Not enough memory; restart and try again";
+        job.done = true;
     }
     while (!job.done.load()) delay(50);
-    Serial.println("Update: nothing was installed");
+    Serial.printf("Update: nothing was installed: %s\n", _lastError.c_str());
+    drawOTAMessage("Update not installed", _lastError.c_str());
+    delay(5000);
     if (App* app = AppMgr::getInstance().getCurrentApp()) app->forceRedraw();  // over the progress screen
 }
 
@@ -405,6 +329,7 @@ bool GitHubMgr::performFullUpdate(const char* currentVersion) {
 
     if (!info.available) {
         Serial.println("No update available.");
+        _lastError = WiFi.status() == WL_CONNECTED ? "GitHub did not offer a newer version" : "Wi-Fi is not connected";
         return false;
     }
 
@@ -444,6 +369,7 @@ bool GitHubMgr::performFullUpdate(const char* currentVersion) {
         }
     }
 
+    _lastError = "The release has no files for this device";
     // Restart after all updates complete
     if (firmwareUpdated || filesystemUpdated) {
         // Show restarting message

@@ -632,9 +632,11 @@ void AppMainMenu::draw() {
             display.fillRoundRect(bar.x + 3, bar.y + 3, bar.w - 6, bar.h - 6, radius - 3, GxEPD_WHITE);
             TouchFeedback::add(bar.x, bar.y, bar.w, bar.h, radius);
             const String text = "Update " + HomeServices::getInstance().updateVersion() + "  -  tap to install";
-            const int textW = fontMgr.getTextWidth(text.c_str(), MENU_FONT);
+            int font = MENU_FONT;  // the largest that fits in the bar
+            while (font > FONT_SIZE_SMALL && fontMgr.getTextWidth(text.c_str(), font) > bar.w - Ui::s(24)) --font;
+            const int textW = fontMgr.getTextWidth(text.c_str(), font);
             fontMgr.drawText(display, text.c_str(), bar.x + (bar.w - textW) / 2, bar.y + bar.h / 2 + Ui::s(7),
-                             MENU_FONT, GxEPD_BLACK);
+                             font, GxEPD_BLACK);
         }
 
         // === Footer: the buttons' hint on the Book32, then the home footer ===
