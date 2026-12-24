@@ -70,7 +70,8 @@ if you may want it back.
 
 Once installed, later versions can also be installed over Wi-Fi from the
 device's main menu (an Update icon appears) or its web page, from this fork's
-[releases](https://github.com/Boyeen/Book32/releases).
+[releases](https://github.com/Boyeen/Book32/releases). Versions
+1.6.0 and 1.6.1 cannot do this: use the browser installer once to leave them.
 
 **Building from source:** `pio run -e metalio_eink4_plus` with
 [PlatformIO](https://platformio.org/).

@@ -1,6 +1,6 @@
 {
   "name": "InkDeck for Metalio E-INK4 Plus (Boyeen fork)",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "new_install_prompt_erase": true,
   "new_install_improv_wait_time": 0,
   "builds": [
@@ -10,11 +10,11 @@
       "parts": [
         {
           "offset": 0,
-          "path": "firmware/inkdeck-metalio-factory-v1.6.1.bin"
+          "path": "firmware/inkdeck-metalio-factory-v1.6.2.bin"
         },
         {
           "offset": 12648448,
-          "path": "firmware/inkdeck-metalio-littlefs-v1.6.1.bin"
+          "path": "firmware/inkdeck-metalio-littlefs-v1.6.2.bin"
         }
       ]
     }
