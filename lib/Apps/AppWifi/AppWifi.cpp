@@ -1793,6 +1793,10 @@ void AppWifi::drawNetworkList() {
 
 void AppWifi::drawKeyboard() {
     Book32Display& display = DisplayMgr::getInstance().getDisplay();
+#if BOOK32_PARALLEL_EPD
+    // Opening it flashes; Shift and the symbols, in the middle of a word, don't.
+    const LilygoDisplay::OwnCleaning ownCleaning(display, !_fullRefresh);
+#endif
     FontMgr& fontMgr = FontMgr::getInstance();
     if (_fullRefresh) display.setFullWindow();
     else if (_passwordOnlyRedraw) display.setPartialWindow(0, INPUT_TOP - UY(13), display.width(), INPUT_H + UY(18));

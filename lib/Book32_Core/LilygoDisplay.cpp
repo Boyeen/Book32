@@ -41,14 +41,13 @@ constexpr uint16_t PARTIALS_PER_FULL = 8;
 // Passes of such a screen change: more than a partial's 4, so the old screen
 // leaves less of a shadow.
 constexpr uint8_t SCREEN_PASSES = 6;
-// Every black pixel turned white leaves a faint shadow. An update that wipes
-// this many (1.5% of the screen) replaces a screen, rather than changing a
-// value or a key; it flashes once twice that has been wiped since the last flash:
-// at once after icons, covers, a page of text or a full settings list. (Three
-// times left the Settings list plainly visible behind Wi-Fi Setup.)
+// Every black pixel turned white leaves a shadow. An update that wipes this
+// many (1% of the screen) replaces a screen and flashes. Measured: changing a
+// value or a list filling in wipes up to about 1,000 pixels, the sparsest
+// change of screen 10,000. (Letting a few sparse ones pass between flashes left
+// shadows behind Wi-Fi Setup and the keyboard.)
 constexpr uint32_t CANVAS_PIXELS = uint32_t(LilygoLayout::CANVAS_W) * LilygoLayout::CANVAS_H;
-constexpr uint32_t WIPED_SCREEN = CANVAS_PIXELS * 15 / 1000;
-constexpr uint32_t WIPED_LIMIT = WIPED_SCREEN * 2;
+constexpr uint32_t WIPED_SCREEN = CANVAS_PIXELS / 100;
 #else
 constexpr int FULL_CLEAR = CLEAR_SLOW;
 #endif
@@ -191,7 +190,7 @@ void LilygoDisplay::refresh(bool partial) {
     }
     if (!_gaming && !_ownCleaning && wiped >= WIPED_SCREEN) {
         partial = false;  // another screen, whatever the app asked for
-        if (_wipedSinceFull >= WIPED_LIMIT) _fullDue = true;
+        _fullDue = true;
     }
     if (!partial && !_fullDue && _partialsSinceFull < PARTIALS_PER_FULL) {
         // A screen change inside the budget: no flash. Only the pixels that
@@ -241,7 +240,7 @@ void LilygoDisplay::refresh(bool partial) {
 
 void LilygoDisplay::oweClean() {
 #if defined(BOARD_METALIO_EINK4_PLUS)
-    if (_wipedSinceFull >= WIPED_LIMIT) _cleanOwed = true;
+    if (_wipedSinceFull >= WIPED_SCREEN) _cleanOwed = true;
 #endif
 }
 
