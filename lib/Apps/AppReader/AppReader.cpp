@@ -3011,9 +3011,19 @@ void AppReader::drawChapters() {
         for (int row = 0; row < listRows && first + row < static_cast<int>(points.size()); ++row) {
             const int i = first + row;
             const MenuRect r(layout.margin, listTop + row * layout.rowH, w - layout.margin * 2, layout.rowH - 6);
-            TouchFeedback::add(r.x, r.y, r.w, r.h);
             const bool here = i == current;
+#if defined(BOARD_METALIO_EINK4_PLUS)
+            // An outline: in a solid bar the text it replaces shows through
+            // faintly, unless the page flashes each time the bar comes by.
+            const uint16_t ink = GxEPD_BLACK;
+            constexpr int FRAME = 5;
+            TouchFeedback::addOutlined(r.x, r.y, r.w, r.h, FRAME, here);
+            if (here) for (int t = 0; t < FRAME; ++t) display.drawRect(r.x + t, r.y + t, r.w - t * 2, r.h - t * 2, GxEPD_BLACK);
+#else
+            const uint16_t ink = here ? GxEPD_WHITE : GxEPD_BLACK;
+            TouchFeedback::add(r.x, r.y, r.w, r.h);
             if (here) display.fillRect(r.x, r.y, r.w, r.h, GxEPD_BLACK);
+#endif
             else display.drawFastHLine(r.x, r.y + r.h + 2, r.w, GxEPD_BLACK);
             String title = points[i].title;
             const int maxW = r.w - 24;
@@ -3023,8 +3033,7 @@ void AppReader::drawChapters() {
                 title += "...";
             }
             const int baseline = r.y + r.h / 2 + fonts.getTextHeight(FONT_SIZE_BODY) / 3;
-            fonts.drawText(display, title.c_str(), r.x + 12, baseline, FONT_SIZE_BODY,
-                           here ? GxEPD_WHITE : GxEPD_BLACK);
+            fonts.drawText(display, title.c_str(), r.x + 12, baseline, FONT_SIZE_BODY, ink);
         }
         if (pageCount > 1) {
             drawMenuButton(display, layout.prev, "Previous", false);

@@ -7,7 +7,11 @@
 
 namespace TouchFeedback {
 namespace {
-struct Target { int16_t x, y, w, h, r; };
+struct Target {
+    int16_t x, y, w, h, r;
+    int16_t frame = 0;    // > 0: a row that takes an outline this thick (addOutlined)
+    bool chosen = false;  // the row that has the outline
+};
 constexpr size_t MAX_TARGETS = 128;
 Target s_targets[MAX_TARGETS];
 size_t s_count = 0;
@@ -54,19 +58,43 @@ void invert(Book32Display& d, const Target& t) {
     }
 }
 
+// The outline of a row, on or off.
+void invertFrame(Book32Display& d, const Target& t) {
+    const int16_t f = t.frame, sideH = t.h - f * 2, bottom = t.y + t.h - f, right = t.x + t.w - f;
+    invert(d, {t.x, t.y, t.w, f, 0});
+    invert(d, {t.x, bottom, t.w, f, 0});
+    invert(d, {t.x, int16_t(t.y + f), f, sideH, 0});
+    invert(d, {right, int16_t(t.y + f), f, sideH, 0});
+}
+
+// What a press on the target changes; a second time puts it back.
+void toggle(Book32Display& d, const Target& t) {
+    if (!t.frame) { invert(d, t); return; }
+    invertFrame(d, t);
+    for (size_t i = 0; i < s_count; ++i)
+        if (s_targets[i].frame && s_targets[i].chosen) invertFrame(d, s_targets[i]);
+}
+
 Target s_shown;
-}  // namespace
 
-void clear() { s_count = 0; }
-
-void add(int x, int y, int w, int h, int radius) {
-    if (w <= 0 || h <= 0) return;
-    const Target t{int16_t(x), int16_t(y), int16_t(w), int16_t(h), int16_t(max(radius, 0))};
+void addTarget(const Target& t) {
+    if (t.w <= 0 || t.h <= 0) return;
     for (size_t i = 0; i < s_count; ++i) {
         const Target& o = s_targets[i];
         if (o.x == t.x && o.y == t.y && o.w == t.w && o.h == t.h) return;  // drawn again
     }
     if (s_count < MAX_TARGETS) s_targets[s_count++] = t;
+}
+}  // namespace
+
+void clear() { s_count = 0; }
+
+void add(int x, int y, int w, int h, int radius) {
+    addTarget({int16_t(x), int16_t(y), int16_t(w), int16_t(h), int16_t(max(radius, 0))});
+}
+
+void addOutlined(int x, int y, int w, int h, int frame, bool chosen) {
+    addTarget({int16_t(x), int16_t(y), int16_t(w), int16_t(h), 0, int16_t(frame), chosen});
 }
 
 namespace {
@@ -95,13 +123,14 @@ bool press(int x, int y) {
     if (!best) return false;
     Book32Display& d = DisplayMgr::getInstance().getDisplay();
     if (!d.quickRefreshOk()) return false;
+    if (best->frame && best->chosen) return true;  // has the outline already
     s_shown = *best;
     const uint32_t started = millis();
-    invert(d, s_shown);
+    toggle(d, s_shown);
     d.quickRefresh();
     Serial.printf("Touch feedback: %dx%d at %d,%d in %lu ms\n", s_shown.w, s_shown.h, s_shown.x, s_shown.y,
                   (unsigned long)(millis() - started));
-    invert(d, s_shown);  // the drawing is as it was; the next refresh shows it
+    toggle(d, s_shown);  // the drawing is as it was; the next refresh shows it
     s_pending = true;
     s_pendingAt = millis();
     s_pendingRefreshes = d.refreshCount();
@@ -110,7 +139,7 @@ bool press(int x, int y) {
 
 bool mark(int x, int y) {
     const Target* target = targetAt(x, y);
-    if (target) invert(DisplayMgr::getInstance().getDisplay(), *target);
+    if (target && !target->chosen) toggle(DisplayMgr::getInstance().getDisplay(), *target);
     return target != nullptr;
 }
 

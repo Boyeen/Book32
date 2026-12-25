@@ -18,6 +18,10 @@ void clear();
 // A button now on the screen, in the display's rotated coordinates; radius
 // rounds the corners of what is inverted.
 void add(int x, int y, int w, int h, int radius = 0);
+// A row of a list where the chosen one has an outline, `frame` thick: a tap
+// moves the outline there instead of turning the row black. chosen = drawn
+// with the outline now.
+void addOutlined(int x, int y, int w, int h, int frame, bool chosen);
 // Whether a button is at x, y (as press() finds it).
 bool buttonAt(int x, int y);
 // A tap at x, y: inverts the button there, shows it, and puts the drawing
@@ -33,6 +37,7 @@ void tick();
 #else
 inline void clear() {}
 inline void add(int, int, int, int, int = 0) {}
+inline void addOutlined(int, int, int, int, int, bool) {}
 inline bool buttonAt(int, int) { return false; }
 inline bool press(int, int) { return false; }
 inline bool mark(int, int) { return false; }
