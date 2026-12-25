@@ -3156,6 +3156,53 @@ int bbepFastUpdate(FASTEPDSTATE *pState, bool bKeepOn)
     return BBEP_SUCCESS;
 } /* bbepFastUpdate() */
 //
+// InkDeck: a full (flashing) 1-bpp update of the whole panel that shows the new
+// image in negative, then in positive: every pixel is driven to the opposite
+// color, then for as many passes to its own. (bbepFullUpdate drives everything
+// black, then white, then the black pixels black again.)
+//
+int bbepNegativeUpdate(FASTEPDSTATE *pState, bool bKeepOn)
+{
+    const int PHASE = 8; // passes per color, as CLEAR_FAST
+    const int iPitch = pState->native_width / 4;
+    int i, n, pass, dy, iDMAOff = 0;
+
+    if (pState->iPanelType == BB_PANEL_VIRTUAL || pState->iPanelType == BB_PANEL_IT8951 || pState->mode != BB_MODE_1BPP)
+        return BBEP_ERROR_BAD_PARAMETER;
+    if (bbepEinkPower(pState, 1) != BBEP_SUCCESS) return BBEP_IO_ERROR;
+
+    // The positive's 2-bit codes, in the order the rows are sent
+    for (i = 0; i < pState->native_height; i++) {
+        dy = (pState->iFlags & BB_PANEL_FLAG_MIRROR_Y) ? pState->native_height - 1 - i : i;
+        const uint8_t *s = &pState->pCurrent[i * (pState->native_width / 8)];
+        uint16_t *d = (uint16_t *)&pState->pTemp[dy * iPitch];
+        memcpy(&pState->pPrevious[i * (pState->native_width / 8)], s, pState->native_width / 8);
+        if (pState->iFlags & BB_PANEL_FLAG_MIRROR_X) {
+            for (n = 0; n < pState->native_width / 8; n++) d[n] = LUTBW_16[s[pState->native_width / 8 - 1 - n]];
+        } else {
+            for (n = 0; n < pState->native_width / 8; n++) d[n] = LUTBW_16[s[n]];
+        }
+    }
+    for (pass = 0; pass < PHASE * 2; pass++) {
+        bbepRowControl(pState, ROW_START);
+        for (i = 0; i < pState->native_height; i++) {
+            uint8_t *d = &pState->dma_buf[iDMAOff];
+            memcpy(d, &pState->pTemp[i * iPitch], iPitch);
+            if (pass < PHASE) { // the negative: swap black and white
+                uint32_t *p = (uint32_t *)d;
+                for (n = 0; n < iPitch / 4; n++) p[n] = ((p[n] >> 1) & 0x55555555) | ((p[n] & 0x55555555) << 1);
+            }
+            bbepWriteRow(pState, d, iPitch, (i != 0));
+            iDMAOff ^= iPitch;
+        }
+        delayMicroseconds(230);
+    }
+    bbepClear(pState, BB_CLEAR_NEUTRAL, 1, NULL);
+    if (!bKeepOn) bbepEinkPower(pState, 0);
+    pState->prev_mode = pState->mode;
+    return BBEP_SUCCESS;
+} /* bbepNegativeUpdate() */
+//
 // Perform a full (flashing) update given the current mode and pixels
 // The time to perform the update can vary greatly depending on the pixel mode
 // and selected options

@@ -826,6 +826,11 @@ int FASTEPD::fastUpdate(bool bKeepOn)
     return bbepFastUpdate(&_state, bKeepOn);
 } /* fastUpdate() */
 
+int FASTEPD::negativeUpdate(bool bKeepOn)
+{
+    return bbepNegativeUpdate(&_state, bKeepOn);
+} /* negativeUpdate() */
+
 int FASTEPD::fullUpdate(void)
 {
     return bbepFullUpdate(&_state, CLEAR_SLOW, false, nullptr);

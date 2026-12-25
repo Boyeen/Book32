@@ -227,7 +227,12 @@ void LilygoDisplay::refresh(bool partial) {
     const bool morePasses = partial && !_gaming && passes != 4;
     if (morePasses) _panel.setPasses(passes, FULL_PASSES);
     int result = partial ? _panel.partialUpdate(_gaming)
+#if defined(BOARD_METALIO_EINK4_PLUS)
+                         // As clean as black, white, then the image, in 0.86 s instead of 1.21 s.
+                         : _panel.negativeUpdate(false);
+#else
                          : _panel.fullUpdate(FULL_CLEAR, false);
+#endif
     if (morePasses) _panel.setPasses(4, FULL_PASSES);
     checkResult(result);
     if (!partial) Serial.printf("LilygoDisplay: full refresh %lu ms\n", (unsigned long)(millis() - started));

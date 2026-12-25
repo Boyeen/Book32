@@ -390,6 +390,8 @@ class FASTEPD
     int einkPower(int bOn);
     void deInit(void);
     int fullUpdate(void);
+    // InkDeck: full 1-bpp update, negative then positive.
+    int negativeUpdate(bool bKeepOn = false);
     int fullUpdate(int iClearMode, bool bKeepOn = false, BB_RECT *pRect = NULL);
     int partialUpdate(bool bKeepOn, int iStartRow = 0, int iEndRow = 4095);
 #if FASTEPD_INKDECK_VIDEO
