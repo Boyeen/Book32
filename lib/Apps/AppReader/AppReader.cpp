@@ -1074,13 +1074,18 @@ void AppReader::handleTouch(uint16_t x, uint16_t y) {
 // anywhere on the page. The Chapters list runs down the screen: up shows more
 // of it, down goes back. In the reading settings a sideways swipe moves the
 // sliders. (Picture books follow the fingers
-// themselves: pollPageGestures.)
+// themselves: pollPageGestures.) On the bookshelf: left for the next shelves,
+// right for the ones before.
 void AppReader::handleSwipe(uint16_t x, uint16_t y, int dx, int dy) {
+    const bool sideways = abs(dx) > abs(dy);
+    if (_state == VIEW_LIBRARY) {
+        if (sideways) showLibraryPage(_scrollOffset / LIBRARY_PER_PAGE + (dx < 0 ? 1 : -1));
+        return;
+    }
     if (_state != VIEW_READING) return;
 #if BOOK32_HAS_PAGE_BOOKS
     if (_pageBook) return;
 #endif
-    const bool sideways = abs(dx) > abs(dy);
     if (_menuOpen) {
         if (_chaptersOpen) { if (!sideways) turnChaptersPage(dy < 0 ? 1 : -1); }
         else if (abs(dx) * 2 > abs(dy) * 3) menuSwipe(x, y, dx);  // sliders: clearly sideways only
@@ -3013,18 +3018,14 @@ void AppReader::drawChapters() {
             const MenuRect r(layout.margin, listTop + row * layout.rowH, w - layout.margin * 2, layout.rowH - 6);
             const bool here = i == current;
 #if defined(BOARD_METALIO_EINK4_PLUS)
-            // An outline: in a solid bar the text it replaces shows through
-            // faintly, unless the page flashes each time the bar comes by.
             const uint16_t ink = GxEPD_BLACK;
-            constexpr int FRAME = 5;
-            TouchFeedback::addOutlined(r.x, r.y, r.w, r.h, FRAME, here);
-            if (here) for (int t = 0; t < FRAME; ++t) display.drawRect(r.x + t, r.y + t, r.w - t * 2, r.h - t * 2, GxEPD_BLACK);
+            TouchFeedback::outlinedRow(display, r.x, r.y, r.w, r.h, here);
 #else
             const uint16_t ink = here ? GxEPD_WHITE : GxEPD_BLACK;
             TouchFeedback::add(r.x, r.y, r.w, r.h);
             if (here) display.fillRect(r.x, r.y, r.w, r.h, GxEPD_BLACK);
 #endif
-            else display.drawFastHLine(r.x, r.y + r.h + 2, r.w, GxEPD_BLACK);
+            if (!here) display.drawFastHLine(r.x, r.y + r.h + 2, r.w, GxEPD_BLACK);
             String title = points[i].title;
             const int maxW = r.w - 24;
             if (fonts.getTextWidth(title.c_str(), FONT_SIZE_BODY) > maxW) {

@@ -499,20 +499,27 @@ void AppAudiobook::drawScreen(bool panelOnly) {
                 fonts.drawText(display, "Put each book or play in its own folder", pad, listTop() + Ui::s(72), small, GxEPD_BLACK);
                 fonts.drawText(display, "inside /audiobooks on the SD card.", pad, listTop() + Ui::s(100), small, GxEPD_BLACK);
             }
+            // One row has the outline: the part that plays, in its own list;
+            // else the one last chosen.
+            int chosen = _selected;
+            if (playing && _folder == p.folder())
+                for (size_t i = 0; i < _entries.size(); ++i)
+                    if (!_entries[i].folder && !_entries[i].resume && _entries[i].name == playingName) { chosen = int(i); break; }
             for (int r = 0; r < rows && _top + r < int(_entries.size()); ++r) {
                 const int i = _top + r;
                 const Entry& e = _entries[i];
                 const int y = listTop() + r * rowHeight();
                 const bool isPlaying = playing && !e.folder && !e.resume && _folder == p.folder() && e.name == playingName;
-                TouchFeedback::add(0, y, listW, rowHeight() - Ui::s(4));
-                if (isPlaying) display.fillRect(0, y, listW, rowHeight() - Ui::s(4), GxEPD_BLACK);
-                else if (i == _selected) display.drawRect(Ui::s(4), y, listW - Ui::s(8), rowHeight() - Ui::s(4), GxEPD_BLACK);
+                TouchFeedback::outlinedRow(display, Ui::s(4), y, listW - Ui::s(8), rowHeight() - Ui::s(4), i == chosen);
+                // Moved to with a page turner while another part plays.
+                if (i == _selected && i != chosen)
+                    display.drawRect(Ui::s(4), y, listW - Ui::s(8), rowHeight() - Ui::s(4), GxEPD_BLACK);
                 String label;
                 if (e.resume) label = "Continue: " + lastPart(_resumeFolder) + " - " + stripMp3(_resumeFile);
                 else if (e.folder) label = e.name + "  >";
                 else label = (isPlaying ? (p.paused() ? "|| " : "> ") : "") + stripMp3(e.name);
                 fonts.drawText(display, fitText(label, listW - 2 * pad, menu).c_str(), pad, rowBaseline(y, menu), menu,
-                               isPlaying ? GxEPD_WHITE : GxEPD_BLACK);
+                               GxEPD_BLACK);
                 if (e.resume) display.drawFastHLine(pad, y + rowHeight() - Ui::s(2), listW - 2 * pad, GxEPD_BLACK);
             }
             // The letter bar: All, then the groups; the one shown is black.

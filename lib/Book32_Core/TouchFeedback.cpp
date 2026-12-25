@@ -9,7 +9,7 @@ namespace TouchFeedback {
 namespace {
 struct Target {
     int16_t x, y, w, h, r;
-    int16_t frame = 0;    // > 0: a row that takes an outline this thick (addOutlined)
+    int16_t frame = 0;    // > 0: a row that takes an outline this thick (outlinedRow)
     bool chosen = false;  // the row that has the outline
 };
 constexpr size_t MAX_TARGETS = 128;
@@ -18,6 +18,7 @@ size_t s_count = 0;
 // A tap this far outside a button still counts as on it (touch areas are
 // usually a little larger than what is drawn).
 constexpr int SLOP = Ui::s(10);
+constexpr int OUTLINE = 5;  // outlinedRow
 // The inverted button stays up at least this long when nothing else redraws.
 constexpr uint32_t SHOWN_MS = 180;
 
@@ -93,8 +94,10 @@ void add(int x, int y, int w, int h, int radius) {
     addTarget({int16_t(x), int16_t(y), int16_t(w), int16_t(h), int16_t(max(radius, 0))});
 }
 
-void addOutlined(int x, int y, int w, int h, int frame, bool chosen) {
-    addTarget({int16_t(x), int16_t(y), int16_t(w), int16_t(h), 0, int16_t(frame), chosen});
+void outlinedRow(Adafruit_GFX& display, int x, int y, int w, int h, bool chosen) {
+    addTarget({int16_t(x), int16_t(y), int16_t(w), int16_t(h), 0, OUTLINE, chosen});
+    if (!chosen) return;
+    for (int t = 0; t < OUTLINE; ++t) display.drawRect(x + t, y + t, w - t * 2, h - t * 2, GxEPD_BLACK);
 }
 
 namespace {

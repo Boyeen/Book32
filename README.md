@@ -90,7 +90,8 @@ settings.
 - Tap an icon or a book to open it. While reading, tap the left or right third
   of the page to turn back or forward, and the middle for Reading settings
   (text size, light, Chapters). Or swipe anywhere on the page: left for the
-  next page, right for the previous one.
+  next page, right for the previous one. The same swipes move along the
+  bookshelf.
 - The round key, the two touch bars below the screen and the side buttons each
   do what you choose under **Settings > Buttons** (Home, Back, page turns,
   front light, volume and more). By default the volume buttons change the
