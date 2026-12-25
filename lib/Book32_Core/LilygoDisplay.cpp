@@ -192,8 +192,9 @@ void LilygoDisplay::refresh(bool partial) {
         partial = false;  // another screen, whatever the app asked for
         _fullDue = true;
     }
-    if (!partial && !_fullDue && _partialsSinceFull < PARTIALS_PER_FULL) {
-        // A screen change inside the budget: no flash. Only the pixels that
+    if (!partial && !_fullDue && (_ownCleaning || _partialsSinceFull < PARTIALS_PER_FULL)) {
+        // A screen change inside the budget, or a page of a list that asks for
+        // its own flashes (Chapters, Audiobooks): no flash. Only the pixels that
         // change are driven. (Driving every pixel hid the old screen better,
         // but pushed white onto white each time: after a few quick pages the
         // charge built up, and the background sank to grey once the power went
