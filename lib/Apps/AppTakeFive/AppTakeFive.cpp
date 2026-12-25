@@ -2,6 +2,7 @@
 #if defined(BOARD_METALIO_EINK4_PLUS)
 #include "TakeFiveWords.h"
 #include "AppHeader.h"
+#include <Fonts/FreeSansBold18pt7b.h>
 #include "TouchFeedback.h"
 #include "../../Book32_Core/AppMgr.h"
 #include "../../Book32_Core/DisplayMgr.h"
@@ -62,9 +63,11 @@ struct Layout {
         keyW = (w - Ui::s(12) - keyGap * 9) / 10;
         keyH = Ui::s(58);
         keysY = boardY + tile * 6 + tileGap * 5 + Ui::s(18);
-        const int bottomY = keysY + 3 * keyH + 2 * keyGap + Ui::s(12);
-        newGame = {Ui::s(10), bottomY, Ui::s(140), Ui::s(46)};
-        statsY = bottomY + Ui::s(30);
+        // The header's right corner, as Home is in its left: away from Enter.
+        const AppHeader::Rect home = AppHeader::button();
+        const int newW = Ui::s(120);
+        newGame = {w - home.x - newW, home.y, newW, home.h};
+        statsY = keysY + 3 * keyH + 2 * keyGap + Ui::s(42);
     }
     Rect tileRect(int row, int col) const {
         return {boardX + col * (tile + tileGap), boardY + row * (tile + tileGap), tile, tile};
@@ -380,7 +383,19 @@ void AppTakeFive::draw() {
     d.firstPage();
     do {
         d.fillScreen(GxEPD_WHITE);
-        AppHeader::draw(d, "TakeFive", AppHeader::HOME);
+        // The header: Home, the title between the buttons, New game.
+        AppHeader::draw(d, nullptr, AppHeader::HOME);
+        const AppHeader::Rect home = AppHeader::button();
+        const Rect& ng = L.newGame;
+        const int titleX = home.x + home.w, radius = Ui::s(8);
+        centredText(d, &FreeSansBold18pt7b, "TakeFive", Rect{titleX, home.y, ng.x - titleX, home.h}, GxEPD_BLACK);
+        TouchFeedback::add(ng.x, ng.y, ng.w, ng.h, radius);
+        if (_over) d.fillRoundRect(ng.x, ng.y, ng.w, ng.h, radius, GxEPD_BLACK);
+        else {
+            d.drawRoundRect(ng.x, ng.y, ng.w, ng.h, radius, GxEPD_BLACK);
+            d.drawRoundRect(ng.x + 1, ng.y + 1, ng.w - 2, ng.h - 2, radius - 1, GxEPD_BLACK);
+        }
+        centredText(d, fonts.getFontBold(16), "New game", ng, _over ? GxEPD_WHITE : GxEPD_BLACK);
         if (_message.length()) fonts.drawTextCentered(d, _message.c_str(), L.messageY, small, GxEPD_BLACK);
 
         // The board: guesses with their marks, the typed row, empty rows.
@@ -415,16 +430,11 @@ void AppTakeFive::draw() {
             }
         }
 
-        // New game and the scores.
-        TouchFeedback::add(L.newGame.x, L.newGame.y, L.newGame.w, L.newGame.h);
-        if (_over) d.fillRect(L.newGame.x, L.newGame.y, L.newGame.w, L.newGame.h, GxEPD_BLACK);
-        else frame(d, L.newGame, 2);
-        centredText(d, fonts.getFontBold(16), "New game", Rect{L.newGame.x, L.newGame.y, L.newGame.w, L.newGame.h},
-                    _over ? GxEPD_WHITE : GxEPD_BLACK);
+        // The scores.
         const int winPct = _played ? (_wins * 100 + _played / 2) / _played : 0;
         String stats = "Played " + String(_played) + "  Won " + String(winPct) + "%  Streak " + String(_streak) +
                        " (best " + String(_bestStreak) + ")";
-        fonts.drawTextRight(d, stats.c_str(), d.width() - Ui::s(10), L.statsY, small, GxEPD_BLACK);
+        fonts.drawTextCentered(d, stats.c_str(), L.statsY, small, GxEPD_BLACK);
     } while (d.nextPage());
 }
 
