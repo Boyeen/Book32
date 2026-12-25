@@ -2,7 +2,7 @@ const ESPTOOL_MODULE_URL = 'https://unpkg.com/esptool-js@0.6.1/bundle.js';
 // The ESP32-S31 (Metalio) needs esptool-js 0.7; the other boards keep the
 // version they were tested with.
 const ESPTOOL_S31_MODULE_URL = 'https://unpkg.com/esptool-js@0.7.1/bundle.js';
-const RELEASE_VERSION = '1.6.2';
+const RELEASE_VERSION = '1.6.3';
 const RELEASE_DATE = 'December 24, 2026';
 // Only USB serial chips found on ESP32 boards appear in the port picker:
 // Espressif native USB (Book32, LILYGO), WCH CH34x (the Sticky), Silicon
