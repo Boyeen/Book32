@@ -175,6 +175,11 @@ void InputMgr::pollSerialCommands() {
                                 : !strcmp(k, "select") ? INPUT_SELECT : !strcmp(k, "back") ? INPUT_BACK
                                 : !strcmp(k, "home") ? INPUT_HOME : INPUT_NONE;
             if (a != INPUT_NONE) enqueueAction(a);
+#if defined(BOARD_METALIO_EINK4_PLUS)
+            if (!strcmp(k, "boot")) metalioKey(MetalioControls::KEY_BOOT);
+            if (!strcmp(k, "volup")) metalioKey(MetalioControls::KEY_VOLUME_UP);
+            if (!strcmp(k, "power")) metalioKey(MetalioControls::KEY_POWER);
+#endif
             // Counts as activity, as a real press does (keeps long tests awake;
             // "key none" does only that).
             BatteryMgr::getInstance().resetIdleTimer();
@@ -551,7 +556,7 @@ void InputMgr::update() {
 #if defined(BOARD_METALIO_EINK4_PLUS)
     MetalioControls::instance().apply();
     // A finger on the screen: the amplifier wakes now, for the tap's click.
-    if (_liveCount) MetalioControls::instance().fingerDown();
+    if (_liveCount && !_touchLocked) MetalioControls::instance().fingerDown();
     pollFrontlightButton();
     // The audio chip did not answer at start-up: its power off and on, once.
     if (MetalioAudio::powerCycleWanted()) MetalioAudio::powerCycleChip();
@@ -587,6 +592,9 @@ void InputMgr::update() {
             BatteryMgr::getInstance().enterIdleSleep();
             return;
         }
+#if defined(BOARD_METALIO_EINK4_PLUS)
+        if (event.touch && _touchLocked) continue;
+#endif
         if (event.touch && (event.dx || event.dy)) {
             if (swipeCallback) swipeCallback(event.x, event.y, event.dx, event.dy);
         } else if (event.touch) {
@@ -822,6 +830,10 @@ void InputMgr::pollTouch() {
         // Oldest first, each as it was when it happened.
         TouchFrame f;
         while (xQueueReceive(_touchFrames, &f, 0) == pdTRUE) {
+            if (_touchLocked || _touchUntilLift) {
+                _touchUntilLift = f.count > 0;
+                continue;
+            }
             if (f.bezel) {
                 BatteryMgr::getInstance().resetIdleTimer();
                 metalioKey(f.bezel == 2 ? MetalioControls::KEY_LEFT_BAR : MetalioControls::KEY_RIGHT_BAR);
@@ -835,6 +847,9 @@ void InputMgr::pollTouch() {
     uint8_t count = 0;
     bool homePressed = false;
     if (!touch.readPoints(nx, ny, count, homePressed)) return;
+#if defined(BOARD_METALIO_EINK4_PLUS)
+    if (_touchLocked || _touchUntilLift) { _touchUntilLift = count > 0; return; }
+#endif
     touchPoints(nx, ny, count, homePressed, millis());
 #else
     bool touching = false;
@@ -942,7 +957,8 @@ void InputMgr::pollFrontlightButton() {
     if (_touchTask) {
         pressed = _keyPresses.exchange(0);  // recorded by the touch task
     } else {
-        if (const uint8_t bezel = touch.takeBezelPress()) {
+        const uint8_t bezel = touch.takeBezelPress();
+        if (bezel && !_touchLocked) {
             BatteryMgr::getInstance().resetIdleTimer();
             metalioKey(bezel == 2 ? MetalioControls::KEY_LEFT_BAR : MetalioControls::KEY_RIGHT_BAR);
         }
@@ -984,7 +1000,27 @@ void InputMgr::pollFrontlightButton() {
 }
 
 #if defined(BOARD_METALIO_EINK4_PLUS)
+void InputMgr::setTouchLocked(bool locked, std::function<void()> onSideKey) {
+    _onSideKey = locked ? onSideKey : nullptr;
+    if (locked == _touchLocked) return;
+    if (locked) {
+        // A finger already down is not a tap when it lifts.
+        _touchUntilLift = _touchDown;
+        _touchDown = false;
+        _pointCount = 0;
+    } else {
+        pollTouch();  // what was recorded while locked is dropped
+    }
+    _touchLocked = locked;
+    Serial.printf("Touch: %s\n", locked ? "locked" : "unlocked");
+}
+
 void InputMgr::metalioKey(int key) {
+    if (_touchLocked) {
+        const auto onSideKey = _onSideKey;  // a copy: it may unlock, which clears it
+        if (onSideKey) onSideKey();
+        return;
+    }
     static const InputAction actions[] = {INPUT_NEXT, INPUT_PREV, INPUT_SELECT, INPUT_BACK, INPUT_HOME};
     const auto action = MetalioControls::instance().keyPressed(MetalioControls::Key(key));
     if (action <= MetalioControls::HOME) enqueueAction(actions[action]);

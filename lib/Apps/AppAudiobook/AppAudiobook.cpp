@@ -20,6 +20,7 @@ const uint8_t* AppAudiobook::getIconImage() { return icon_audiobook_160x160; }
 
 namespace {
 constexpr int SKIP_SECONDS = 30;
+enum Option { OPT_BOOK, OPT_TOUCH, OPT_SLEEP, OPT_COUNT };
 
 AudiobookPlayer& player() { return AudiobookPlayer::instance(); }
 
@@ -163,9 +164,29 @@ void AppAudiobook::start() {
 
 // Leaving the screen leaves the book playing.
 void AppAudiobook::stop() {
+    setLocked(false);
     InputMgr::getInstance().clearCallback();
     InputMgr::getInstance().clearTouchCallback();
     InputMgr::getInstance().clearSwipeCallback();
+}
+
+// --- The touch lock ------------------------------------------------------------
+
+// "Touch Off", for listening with a cover closed over the screen: any side
+// button turns touch on again. The light goes off with it, and comes back.
+void AppAudiobook::setLocked(bool locked) {
+    InputMgr& input = InputMgr::getInstance();
+    if (locked == input.touchLocked()) return;
+    Book32Display& display = DisplayMgr::getInstance().getDisplay();
+    input.setTouchLocked(locked, [this] { setLocked(false); });
+    if (locked) {
+        _lightWasOn = display.frontlightOn();
+        display.setFrontlight(false);
+    } else if (_lightWasOn) {
+        display.setFrontlight(true);
+    }
+    Serial.printf("Audiobooks: touch %s, light %s\n", locked ? "locked" : "unlocked", display.frontlightOn() ? "on" : "off");
+    if (!_needsRedraw) { _needsRedraw = true; _panelOnly = true; }
 }
 
 // --- Browsing -----------------------------------------------------------------
@@ -410,11 +431,15 @@ void AppAudiobook::handleTouch(uint16_t x, uint16_t y) {
     const int panelTop = h - panelHeight();
     const int rows = visibleRows();
     if (y >= panelTop + optionsTop() - Ui::s(4) && y < panelTop + optionsTop() + optionsHeight() + Ui::s(4)) {
-        if (x < w / 2) {
+        const int option = std::min(int(OPT_COUNT) - 1, int(x) * OPT_COUNT / w);
+        if (option == OPT_BOOK) {
             if (player().hasBook() && player().folder() != _folder) {
                 SoundMgr::getInstance().beep();
                 showPlayingBook();
             }
+        } else if (option == OPT_TOUCH) {
+            SoundMgr::getInstance().beep();
+            setLocked(true);
         } else {
             SoundMgr::getInstance().beep();
             player().cycleSleepTimer();
@@ -572,21 +597,29 @@ void AppAudiobook::drawScreen(bool panelOnly) {
         const String volume = _lastVolume ? "Volume " + String(_lastVolume) + "%" : String("Volume off");
         fonts.drawTextRight(display, volume.c_str(), w - pad, panelTop + Ui::s(74), body, GxEPD_BLACK);
 
-        // Options: back to the book that plays (when browsing elsewhere), and the sleep timer.
+        // Options: back to the book that plays (when browsing elsewhere), touch
+        // off, and the sleep timer. With touch off: how to turn it on.
+        const bool locked = InputMgr::getInstance().touchLocked();
         const bool showBook = p.hasBook() && p.folder() != _folder;
         const String sleepLabel = p.sleepMinutes() ? "Sleep: " + String(p.sleepMinutes()) + " min" : String("Sleep: Off");
-        for (int o = 0; o < 2; ++o) {
-            if (o == 0 && !showBook) continue;
-            const String label = o == 0 ? String("Now playing") : sleepLabel;
-            const bool on = o == 1 && p.sleepMinutes();
-            const int x0 = o * w / 2 + Ui::s(6), ow = w / 2 - Ui::s(12);
+        for (int o = 0; o < (locked ? 1 : int(OPT_COUNT)); ++o) {
+            if (!locked && o == OPT_BOOK && !showBook) continue;
+            const String label = locked ? String("Touch is off: press any side button")
+                                 : o == OPT_BOOK ? String("Now playing")
+                                 : o == OPT_TOUCH ? String("Touch Off") : sleepLabel;
+            const bool on = locked || (o == OPT_SLEEP && p.sleepMinutes());
+            const int cell = locked ? w : w / OPT_COUNT;
+            const int x0 = o * cell + Ui::s(6), ow = cell - Ui::s(12);
             const int oy = panelTop + optionsTop(), oh = optionsHeight();
             if (on) display.fillRoundRect(x0, oy, ow, oh, Ui::s(10), GxEPD_BLACK);
             else display.drawRoundRect(x0, oy, ow, oh, Ui::s(10), GxEPD_BLACK);
-            TouchFeedback::add(x0, oy, ow, oh, Ui::s(10));
-            const int tw = fonts.getTextWidth(label.c_str(), body);
-            fonts.drawText(display, label.c_str(), x0 + (ow - tw) / 2, oy + oh / 2 + fonts.getTextHeight(body) / 3,
-                           body, on ? GxEPD_WHITE : GxEPD_BLACK);
+            // Not Touch Off: its banner covers it at once, and the part a tap
+            // had darkened would stay a lighter black than the rest.
+            if (!locked && o != OPT_TOUCH) TouchFeedback::add(x0, oy, ow, oh, Ui::s(10));
+            const int size = locked ? body : small;  // three side by side: "Sleep: 15 min" is wide
+            const int tw = fonts.getTextWidth(label.c_str(), size);
+            fonts.drawText(display, label.c_str(), x0 + (ow - tw) / 2, oy + oh / 2 + fonts.getTextHeight(size) / 3,
+                           size, on ? GxEPD_WHITE : GxEPD_BLACK);
         }
 
         const char* labels[BTN_COUNT] = {"Up", "-30s", (playing && !p.paused()) ? "Pause" : "Play", "+30s", "Down"};

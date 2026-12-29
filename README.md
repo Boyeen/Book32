@@ -100,7 +100,9 @@ settings.
   speaker.
 - **Audiobooks** plays the MP3 files in the MicroSD card's `/audiobooks`
   folder: each folder is a book. Playback carries on when you go back to
-  reading.
+  reading. To listen with a cover closed over the screen, tap **Touch Off**
+  there: touches do nothing and the front light is off until you press any
+  button on the side.
 - **Music** plays the MP3 files in the card's `/music` folder (upload them on
   the web interface's Music tab, or copy them to the card), with **Shuffle**
   and **Repeat**. Taking the earbuds out pauses the song.

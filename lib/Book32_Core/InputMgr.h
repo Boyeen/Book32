@@ -65,6 +65,12 @@ public:
     uint16_t metalioHeldKeys() const { return _keysHeldNow.load(); }
     // While a game runs, volume up/down are its A and B, not their actions.
     void setGameKeys(bool on) { _gameKeys = on; }
+    // While locked, nothing on the front counts: the screen, the round key and
+    // the two bars (one touch surface, and a closed cover presses on all of
+    // it). A press of any side button calls onSideKey, in place of the
+    // button's own action. Main loop only.
+    void setTouchLocked(bool locked, std::function<void()> onSideKey = nullptr);
+    bool touchLocked() const { return _touchLocked; }
 #endif
 
 private:
@@ -120,6 +126,9 @@ private:
     std::atomic<uint16_t> _keyPresses{0};
     std::atomic<uint16_t> _keysHeldNow{0};
     volatile bool _gameKeys = false;
+    bool _touchLocked = false;
+    bool _touchUntilLift = false;  // a touch made while locked: ignored to its end
+    std::function<void()> _onSideKey;  // while locked
     // Fingers as the touch task last read them (native), for games: the loop
     // can be held for a whole refresh. A press is kept until a game has seen it.
     mutable portMUX_TYPE _liveMux = portMUX_INITIALIZER_UNLOCKED;

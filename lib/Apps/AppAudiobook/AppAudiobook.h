@@ -40,6 +40,7 @@ private:
     void handleTouch(uint16_t x, uint16_t y);
     void handleSwipe(int dx, int dy);
     void turnPage(int step);
+    void setLocked(bool locked);
     void openFolder(const String& path, const String& selectName = "");
     void goUp();
     void buildLetterBar();
@@ -67,6 +68,7 @@ private:
     // The time played is redrawn on any tap; left alone, only this often.
     static constexpr uint32_t CLOCK_EVERY_MS = 5 * 60000;
     bool _tapped = false;
+    bool _lightWasOn = false;  // when touch was locked
     // Every partial update scans the whole panel and leaves the pixels it does
     // not change a little darker. After this many, a clean refresh of the
     // whole screen, or an hour of the clock alone greys the page.
