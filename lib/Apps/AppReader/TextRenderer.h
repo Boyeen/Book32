@@ -27,6 +27,7 @@ struct RenderedImage {
     String href;
     String alt;
     int x, y, width, height;
+    int32_t sourcePixels;
 };
 
 struct DecodedImageCacheEntry {
@@ -52,7 +53,10 @@ public:
     // right margin. Line breaks (and so page breaks) are the same either way.
     void setJustify(bool justify);
     bool isJustified() const { return _justify; }
-    void setImageSource(EpubLoader* source) { _imageSource = source; }
+    void setImageSource(EpubLoader* source) {
+        _imageSource = source;
+        _decodedImages.clear();
+    }
     bool isUsingOpenSans() const { return _useOpenSans; }
 
     void calculateDimensions();
@@ -62,6 +66,15 @@ public:
                                      int startNode, int startOffset, int pageNum, int pageNumForDisplay, bool draw = true);
 
     void clearCache();
+
+    // Pictures, after renderRichPageDynamic laid the page out (draw or not).
+    // The part of the page (0-1) they cover.
+    float pictureShare() const;
+    // Whether drawing the page must first decode one that takes a while.
+    bool slowPicturesPending() const;
+    // Decodes one not yet decoded picture of the page starting there, without
+    // disturbing the page laid out now. False: none left.
+    bool preparePicture(Book32Display& display, const std::vector<ContentNode>& content, int startNode, int startOffset);
 
     // Keep legacy for now to avoid breaking AppReader during transition
     std::vector<String> paginate(const String& text);
@@ -114,6 +127,8 @@ public:
     const GFXfont* bodyFont() { int unused; return getGFXFont(STYLE_NORMAL, unused); }
 private:
     void drawImage(Book32Display& display, const RenderedImage& image);
+    const DecodedImageCacheEntry* findDecoded(const RenderedImage& image) const;
+    std::shared_ptr<EpubBitmap> decodePicture(const RenderedImage& image);
     void imageDimensions(const ImageNode& image, int maxWidth, int maxHeight, int& width, int& height) const;
 
     std::vector<String> wrapText(const String& text);

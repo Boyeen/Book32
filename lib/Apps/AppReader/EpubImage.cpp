@@ -247,37 +247,95 @@ int jpegDraw(JPEGDRAW* draw) {
 // Resamples one row or column. Shrinking averages every source pixel by the
 // fraction of it each output pixel covers, so detail turns into the right
 // shade of gray instead of aliasing; enlarging interpolates linearly.
+// Steps through floor(i * numerator / denominator), exactly, without the 64-bit
+// division per pixel that took most of a picture's decoding time.
+struct FractionSteps {
+    FractionSteps(uint32_t numerator, uint32_t denominator)
+        : whole(numerator / denominator), rest(numerator % denominator), denominator(denominator) {}
+    void step() {
+        value += whole;
+        error += rest;
+        if (error >= denominator) {
+            error -= denominator;
+            value++;
+        }
+    }
+    uint32_t value = 0;
+
+private:
+    uint32_t whole, rest, denominator, error = 0;
+};
+
+// Lengths stay under 65536 (images over 8192 pixels wide are refused).
 void resampleLine(const uint8_t* source, int sourceLength, int sourceStep,
                   uint8_t* target, int targetLength, int targetStep) {
     if (targetLength >= sourceLength) {
-        for (int i = 0; i < targetLength; i++) {
-            uint32_t position = targetLength > 1
-                                    ? static_cast<uint32_t>((static_cast<uint64_t>(i) * (sourceLength - 1) << 16) /
-                                                            (targetLength - 1))
-                                    : 0;
-            int index0 = position >> 16;
+        FractionSteps position(targetLength > 1 ? static_cast<uint32_t>(sourceLength - 1) << 16 : 0,
+                               max(targetLength - 1, 1));
+        for (int i = 0; i < targetLength; i++, position.step()) {
+            int index0 = position.value >> 16;
             int index1 = min(index0 + 1, sourceLength - 1);
-            uint32_t fraction = position & 0xFFFF;
+            uint32_t fraction = position.value & 0xFFFF;
             target[i * targetStep] = static_cast<uint8_t>(
                 (source[index0 * sourceStep] * (65536U - fraction) + source[index1 * sourceStep] * fraction) >> 16);
         }
         return;
     }
 
+    // 32-bit sums hold up to 256 source pixels per target pixel.
+    const bool narrow = sourceLength / targetLength < 200;
+    FractionSteps edge(static_cast<uint32_t>(sourceLength) << 16, targetLength);
     for (int i = 0; i < targetLength; i++) {
-        uint64_t start = (static_cast<uint64_t>(i) * sourceLength << 16) / targetLength;
-        uint64_t end = (static_cast<uint64_t>(i + 1) * sourceLength << 16) / targetLength;
-        uint64_t sum = 0;
-        uint64_t position = start;
-        int index = static_cast<int>(start >> 16);
-        while (position < end && index < sourceLength) {
-            uint64_t next = min(static_cast<uint64_t>(index + 1) << 16, end);
-            sum += static_cast<uint64_t>(source[index * sourceStep]) * (next - position);
+        const uint32_t start = edge.value;
+        edge.step();
+        const uint32_t end = edge.value;
+        uint32_t position = start;
+        uint32_t sum = 0;
+        uint64_t wideSum = 0;
+        for (int index = static_cast<int>(start >> 16); position < end && index < sourceLength; index++) {
+            const uint32_t next = min(static_cast<uint32_t>(index + 1) << 16, end);
+            const uint32_t part = source[index * sourceStep] * (next - position);
+            if (narrow) sum += part;
+            else wideSum += part;
             position = next;
-            index++;
         }
-        target[i * targetStep] = static_cast<uint8_t>((sum + (end - start) / 2) / (end - start));
+        const uint32_t total = end - start;
+        target[i * targetStep] = narrow ? static_cast<uint8_t>((sum + total / 2) / total)
+                                        : static_cast<uint8_t>((wideSum + total / 2) / total);
     }
+}
+
+// The column pass of a resample, a row at a time: walking down one column after
+// another misses the PSRAM cache on nearly every pixel. Same result as
+// resampleLine on each column.
+void resampleColumns(const uint8_t* rows, int sourceHeight, int width, uint8_t* target, int targetHeight) {
+    uint32_t* sums = nullptr;
+    // 32-bit sums hold up to 256 source rows per target row.
+    if (targetHeight < sourceHeight && sourceHeight / targetHeight < 200)
+        sums = static_cast<uint32_t*>(malloc(sizeof(uint32_t) * width));
+    if (!sums) {
+        for (int x = 0; x < width; x++)
+            resampleLine(rows + x, sourceHeight, width, target + x, targetHeight, width);
+        return;
+    }
+    for (int i = 0; i < targetHeight; i++) {
+        const uint64_t start = (static_cast<uint64_t>(i) * sourceHeight << 16) / targetHeight;
+        const uint64_t end = (static_cast<uint64_t>(i + 1) * sourceHeight << 16) / targetHeight;
+        memset(sums, 0, sizeof(uint32_t) * width);
+        uint64_t position = start;
+        for (int index = static_cast<int>(start >> 16); position < end && index < sourceHeight; index++) {
+            const uint64_t next = min(static_cast<uint64_t>(index + 1) << 16, end);
+            const uint32_t weight = static_cast<uint32_t>(next - position);
+            const uint8_t* row = rows + static_cast<size_t>(index) * width;
+            for (int x = 0; x < width; x++) sums[x] += row[x] * weight;
+            position = next;
+        }
+        const uint32_t total = static_cast<uint32_t>(end - start);
+        uint8_t* output = target + static_cast<size_t>(i) * width;
+        for (int x = 0; x < width; x++) output[x] = static_cast<uint8_t>((sums[x] + total / 2) / total);
+        if ((i & 31) == 0) yield();
+    }
+    free(sums);
 }
 
 void resampleGray(const uint8_t* source, int sourceWidth, int sourceHeight,
@@ -302,9 +360,7 @@ void resampleGray(const uint8_t* source, int sourceWidth, int sourceHeight,
                      rows + static_cast<size_t>(y) * targetWidth, targetWidth, 1);
         if ((y & 31) == 0) yield();
     }
-    for (int x = 0; x < targetWidth; x++) {
-        resampleLine(rows + x, sourceHeight, targetWidth, target + x, targetHeight, targetWidth);
-    }
+    resampleColumns(rows, sourceHeight, targetWidth, target, targetHeight);
     free(rows);
 }
 
@@ -683,9 +739,7 @@ bool decodePng(const uint8_t* data, size_t size, uint8_t* gray, int targetWidth,
     }
     int result = png->decode(&context, 0);
     if (result == PNG_SUCCESS && context.rows) {
-        for (int x = 0; x < targetWidth; x++) {
-            resampleLine(context.rows + x, sourceInfo.height, targetWidth, gray + x, targetHeight, targetWidth);
-        }
+        resampleColumns(context.rows, sourceInfo.height, targetWidth, gray, targetHeight);
     }
     if (context.rows) free(context.rows);
     free(sourceLine);
@@ -726,14 +780,18 @@ void sharpen(uint8_t* gray, int width, int height) {
     if (!source) return;
     memcpy(source, gray, static_cast<size_t>(width) * height);
     for (int y = 0; y < height; y++) {
-        const int y0 = max(0, y - 1), y1 = min(height - 1, y + 1);
+        const uint8_t* above = source + static_cast<size_t>(max(0, y - 1)) * width;
+        const uint8_t* row = source + static_cast<size_t>(y) * width;
+        const uint8_t* below = source + static_cast<size_t>(min(height - 1, y + 1)) * width;
+        uint8_t* output = gray + static_cast<size_t>(y) * width;
+        const auto column = [&](int x) { return above[x] + row[x] + below[x]; };
+        int left = column(0), middle = left;  // the edge columns count twice
         for (int x = 0; x < width; x++) {
-            const int x0 = max(0, x - 1), x1 = min(width - 1, x + 1);
-            int sum = 0;
-            for (int yy : {y0, y, y1})
-                for (int xx : {x0, x, x1}) sum += source[yy * width + xx];
-            const int value = source[y * width + x];
-            gray[y * width + x] = static_cast<uint8_t>(constrain(value + (value - sum / 9) / 2, 0, 255));
+            const int right = x + 1 < width ? column(x + 1) : middle;
+            const int value = row[x];
+            output[x] = static_cast<uint8_t>(constrain(value + (value - (left + middle + right) / 9) / 2, 0, 255));
+            left = middle;
+            middle = right;
         }
     }
     free(source);

@@ -40,6 +40,12 @@ static String toFontText(const char* text, int start, int end) {
     return encoded;
 }
 
+namespace {
+constexpr size_t MAX_DECODED_IMAGES = 6;
+// Smaller ones (chapter ornaments) decode too fast to announce.
+constexpr int64_t SLOW_PICTURE_PIXELS = 300000;
+}  // namespace
+
 TextRenderer::TextRenderer(int width, int height, int fontPx, bool useOpenSans) {
     _width = width;
     _height = height;
@@ -98,7 +104,10 @@ void TextRenderer::calculateDimensions() {
 void TextRenderer::clearCache() {
     _lineCache.clear();
     _renderedImages.clear();
-    _decodedImages.clear();
+    // Decoded pictures outlive the page (one may be ready for the next); failed
+    // ones get another try.
+    for (size_t i = _decodedImages.size(); i-- > 0;)
+        if (!_decodedImages[i].bitmap) _decodedImages.erase(_decodedImages.begin() + i);
     _cachedPage = -1;
     _hasCachedResult = false;
 }
@@ -140,23 +149,62 @@ void TextRenderer::imageDimensions(const ImageNode& image, int maxWidth, int max
     height = max(1, height);
 }
 
-void TextRenderer::drawImage(Book32Display& display, const RenderedImage& image) {
-    std::shared_ptr<EpubBitmap> bitmap;
-    for (const auto& cached : _decodedImages) {
-        if (cached.href == image.href && cached.maxWidth == image.width && cached.maxHeight == image.height) {
-            bitmap = cached.bitmap;
-            break;
-        }
-    }
+const DecodedImageCacheEntry* TextRenderer::findDecoded(const RenderedImage& image) const {
+    for (const auto& cached : _decodedImages)
+        if (cached.href == image.href && cached.maxWidth == image.width && cached.maxHeight == image.height) return &cached;
+    return nullptr;
+}
 
-    if (!bitmap && _imageSource) {
-        std::shared_ptr<EpubBitmap> decoded(new (std::nothrow) EpubBitmap());
-        if (decoded && _imageSource->decodeImage(image.href, image.width, image.height, *decoded)) {
-            bitmap = decoded;
-            if (_decodedImages.size() >= 3) _decodedImages.erase(_decodedImages.begin());
-            _decodedImages.push_back({image.href, image.width, image.height, bitmap});
-        }
+std::shared_ptr<EpubBitmap> TextRenderer::decodePicture(const RenderedImage& image) {
+    if (!_imageSource) return nullptr;
+    std::shared_ptr<EpubBitmap> decoded(new (std::nothrow) EpubBitmap());
+    if (!decoded || !_imageSource->decodeImage(image.href, image.width, image.height, *decoded)) decoded = nullptr;
+    // One bit a pixel: a full page is under 100 KB of PSRAM. A failed one is
+    // kept as such until the page is turned.
+    if (_decodedImages.size() >= MAX_DECODED_IMAGES) _decodedImages.erase(_decodedImages.begin());
+    _decodedImages.push_back({image.href, image.width, image.height, decoded});
+    return decoded;
+}
+
+float TextRenderer::pictureShare() const {
+    int64_t area = 0;
+    for (const auto& image : _renderedImages) area += static_cast<int64_t>(image.width) * image.height;
+    return static_cast<float>(area) / (static_cast<float>(_width) * _height);
+}
+
+bool TextRenderer::slowPicturesPending() const {
+    int64_t pixels = 0;
+    for (const auto& image : _renderedImages)
+        if (!findDecoded(image)) pixels += image.sourcePixels;
+    return pixels >= SLOW_PICTURE_PIXELS;
+}
+
+bool TextRenderer::preparePicture(Book32Display& display, const std::vector<ContentNode>& content,
+                                  int startNode, int startOffset) {
+    std::vector<RenderedLine> lines = std::move(_lineCache);
+    std::vector<RenderedImage> images = std::move(_renderedImages);
+    const int page = _cachedPage;
+    const RenderResult result = _cachedResult;
+    const bool hasResult = _hasCachedResult;
+    renderRichPageDynamic(display, content, startNode, startOffset, -2, 0, false);
+    const std::vector<RenderedImage> upcoming = std::move(_renderedImages);
+    _lineCache = std::move(lines);
+    _renderedImages = std::move(images);
+    _cachedPage = page;
+    _cachedResult = result;
+    _hasCachedResult = hasResult;
+    // More than are kept would only push each other out.
+    for (size_t i = 0; i < upcoming.size() && i < MAX_DECODED_IMAGES; ++i) {
+        if (findDecoded(upcoming[i])) continue;
+        decodePicture(upcoming[i]);
+        return true;
     }
+    return false;
+}
+
+void TextRenderer::drawImage(Book32Display& display, const RenderedImage& image) {
+    const DecodedImageCacheEntry* cached = findDecoded(image);
+    const std::shared_ptr<EpubBitmap> bitmap = cached ? cached->bitmap : decodePicture(image);
 
     if (bitmap && bitmap->valid()) {
         int drawX = image.x + (image.width - bitmap->width) / 2;
@@ -454,7 +502,8 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
                 (_width - imageWidth) / 2,
                 y + imagePadding,
                 imageWidth,
-                imageHeight
+                imageHeight,
+                static_cast<int32_t>(node.imageNode.sourceWidth) * node.imageNode.sourceHeight
             };
             _renderedImages.push_back(rendered);
             if (draw) drawImage(display, rendered);

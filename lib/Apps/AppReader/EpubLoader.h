@@ -131,6 +131,9 @@ public:
     float calculateBookProgress(int index, float chapterProgress) const;
     String getChapterContent(int index);  // Legacy plain text
     std::vector<ContentNode> getChapterContentRich(int index);  // Rich formatted content
+    // Reads a section ahead of time: the next getChapterContentRich(index)
+    // returns it at once. The section being read stays the current one.
+    const std::vector<ContentNode>& peekChapterContent(int index);
     String getCoverHref() const { return coverHref; }
     bool getImageDimensions(const String& href, EpubImageInfo& info);
     bool decodeImage(const String& href, int maxWidth, int maxHeight, EpubBitmap& bitmap,
@@ -197,6 +200,10 @@ private:
     std::vector<ContentNode> readRichContentFromZip(const char* path);
     std::vector<std::pair<String, int>> _lastAnchors;  // id -> node, section read last
     int _lastAnchorsSection = -1;
+    // A section read ahead (peekChapterContent), until it is asked for.
+    int _aheadSection = -1;
+    std::vector<ContentNode> _aheadContent;
+    std::vector<std::pair<String, int>> _aheadAnchors;
     uint8_t* readItemBytes(const String& path, size_t& size, size_t maximumBytes = 6 * 1024 * 1024);
     uint8_t* readItemPrefix(const String& path, size_t& size, size_t maximumBytes = 128 * 1024);
     

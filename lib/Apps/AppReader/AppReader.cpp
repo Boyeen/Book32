@@ -1923,8 +1923,22 @@ void AppReader::drawReading() {
     const unsigned long drawStartedAt = millis();
 
     int flipDirection = 0;
+    bool bigPicture = false;
+    if (std::any_of(_currentRichContent.begin(), _currentRichContent.end(),
+                    [](const ContentNode& node) { return node.type == CONTENT_IMAGE; })) {
+        // Lay the page out first (drawing it below reuses this) to see its pictures.
+        _textRenderer->renderRichPageDynamic(display, _currentRichContent, _currentPagePointer.nodeIndex,
+                                             _currentPagePointer.charOffset, _pageHistory.size(), 0, false);
+#if defined(BOARD_METALIO_EINK4_PLUS)
+        // The old page's text shows through a dithered picture's light dots:
+        // one of any size comes with a flash.
+        bigPicture = _textRenderer->pictureShare() >= 0.08f;
+#endif
+        // Opening a book has its own loading screen.
+        if (!_readingFirstDraw && _textRenderer->slowPicturesPending()) drawPictureBanner(display);
+    }
     // Check if we need a full refresh
-    if (_readingFirstDraw || _pageTurnsSinceRefresh >= _refreshEveryNPages) {
+    if (_readingFirstDraw || bigPicture || _pageTurnsSinceRefresh >= _refreshEveryNPages) {
         Serial.println("AppReader: Full Refresh Cycle");
 #if BOOK32_PARALLEL_EPD
         // Opening a book and the reader's own every-N-pages clean always flash.
@@ -2031,12 +2045,63 @@ void AppReader::drawReading() {
     }
 #endif
 
+    _nextPicturesReady = false;
+    _readingDrawnAt = millis();
     if (_pageTurnStartedAt) {
         const unsigned long now = millis();
         Serial.printf("AppReader: page turn %lums (input to draw %lums, render + panel %lums)\n",
                       now - _pageTurnStartedAt, drawStartedAt - _pageTurnStartedAt, now - drawStartedAt);
         _pageTurnStartedAt = 0;
     }
+}
+
+void AppReader::drawPictureBanner(Book32Display& display) {
+    // Over the old page, which stays up meanwhile.
+    FontMgr& fonts = FontMgr::getInstance();
+    const char* text = "Loading picture...";
+    const int w = fonts.getTextWidth(text, FONT_SIZE_BODY) + 56, h = 72;
+    const int x = (display.width() - w) / 2, y = (display.height() - h) / 2;
+    display.setPartialWindow(0, 0, display.width(), display.height());
+    display.firstPage();
+    do {
+        display.fillRect(x, y, w, h, GxEPD_WHITE);
+        display.drawRect(x, y, w, h, GxEPD_BLACK);
+        display.drawRect(x + 1, y + 1, w - 2, h - 2, GxEPD_BLACK);
+        display.drawRect(x + 2, y + 2, w - 4, h - 4, GxEPD_BLACK);
+        fonts.drawTextCentered(display, text, y + h / 2 + fonts.getTextHeight(FONT_SIZE_BODY) / 3, FONT_SIZE_BODY,
+                               GxEPD_BLACK);
+    } while (display.nextPage());
+}
+
+void AppReader::prepareNextPictures() {
+    // One picture a call, so a tap waits for one at most.
+    if (_nextPicturesReady || _needsRedraw || !_textRenderer || !_currentPageRenderValid ||
+        millis() - _readingDrawnAt < 700)
+        return;
+    _nextPicturesReady = true;
+    Book32Display& display = DisplayMgr::getInstance().getDisplay();
+    const auto pictureAhead = [](const std::vector<ContentNode>& content, int from) {
+        // Only when one is near: a page never holds this many paragraphs.
+        constexpr int NODES_AHEAD = 60;
+        const int to = min(from + NODES_AHEAD, static_cast<int>(content.size()));
+        for (int i = from; i < to; ++i)
+            if (content[i].type == CONTENT_IMAGE) return true;
+        return false;
+    };
+    if (_currentPageRender.pageFull) {
+        if (!pictureAhead(_currentRichContent, _currentPageRender.nextNodeIndex)) return;
+        BatteryMgr::getInstance().resetIdleTimer();  // full speed
+        if (_textRenderer->preparePicture(display, _currentRichContent, _currentPageRender.nextNodeIndex,
+                                          _currentPageRender.nextCharOffset))
+            _nextPicturesReady = false;  // look for another
+        return;
+    }
+    // The chapter's last page: read the next chapter, which often opens with one.
+    const int next = _currentChapter + 1;
+    if (next >= _epubLoader->getChapterCount()) return;
+    BatteryMgr::getInstance().resetIdleTimer();
+    const std::vector<ContentNode>& content = _epubLoader->peekChapterContent(next);
+    if (pictureAhead(content, 0) && _textRenderer->preparePicture(display, content, 0, 0)) _nextPicturesReady = false;
 }
 
 void AppReader::update() {
@@ -2072,6 +2137,14 @@ void AppReader::update() {
         }
     }
 #endif
+    if (_state == VIEW_READING && _epubLoader
+#if BOOK32_HAS_PAGE_BOOKS
+        && !_pageBook
+#endif
+#if BOOK32_HAS_TOUCH
+        && !_menuOpen
+#endif
+    ) prepareNextPictures();
     // A new name from the web page: repaint the header.
     if (_state == VIEW_LIBRARY && _shelfTitleRevision != ShelfName::revision() && !_needsRedraw) {
         _libraryHeaderOnly = true;

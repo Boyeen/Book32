@@ -1427,12 +1427,14 @@ bool EpubLoader::getImageDimensions(const String& href, EpubImageInfo& info) {
 bool EpubLoader::decodeImage(const String& href, int maxWidth, int maxHeight, EpubBitmap& bitmap,
                              EpubImageQuality quality) {
     size_t size = 0;
+    const unsigned long readStarted = millis();
     uint8_t* data = readItemBytes(href, size);
     if (!data) return false;
     unsigned long started = millis();
     bool decoded = EpubImageDecoder::decode(data, size, maxWidth, maxHeight, bitmap, quality);
     free(data);
-    Serial.printf("EPUB image %s: %s in %lu ms (%dx%d)\n", href.c_str(), decoded ? "decoded" : "failed",
+    Serial.printf("EPUB image %s: %u bytes read in %lu ms, %s in %lu ms (%dx%d)\n", href.c_str(),
+                  static_cast<unsigned>(size), started - readStarted, decoded ? "decoded" : "failed",
                   millis() - started, bitmap.width, bitmap.height);
     return decoded;
 }
@@ -1747,8 +1749,28 @@ std::vector<ContentNode> EpubLoader::parseHtmlToRichContent(const String& html) 
     return nodes;
 }
 
+const std::vector<ContentNode>& EpubLoader::peekChapterContent(int index) {
+    if (index != _aheadSection) {
+        std::vector<std::pair<String, int>> anchors = std::move(_lastAnchors);
+        const int section = _lastAnchorsSection;
+        _aheadSection = -1;
+        _aheadContent = getChapterContentRich(index);
+        _aheadAnchors = std::move(_lastAnchors);
+        _aheadSection = index;
+        _lastAnchors = std::move(anchors);
+        _lastAnchorsSection = section;
+    }
+    return _aheadContent;
+}
+
 std::vector<ContentNode> EpubLoader::getChapterContentRich(int index) {
     if(index < 0 || index >= (int)spine.size()) return std::vector<ContentNode>();
+    if (index == _aheadSection) {
+        _aheadSection = -1;
+        _lastAnchors = std::move(_aheadAnchors);
+        _lastAnchorsSection = index;
+        return std::move(_aheadContent);
+    }
     String href = spine[index].href;
     String fullPath = rootDir + href;
     if(fullPath.startsWith("./")) fullPath = fullPath.substring(2);

@@ -238,6 +238,12 @@ private:
     void nextChapter();
     void prevChapter();
     void drawReading();
+    // Pictures in a book take a moment to decode: the next page's are decoded
+    // while this one is read; if a page still has to wait, a banner says so.
+    void prepareNextPictures();
+    void drawPictureBanner(Book32Display& display);
+    bool _nextPicturesReady = false;
+    unsigned long _readingDrawnAt = 0;
     uint32_t currentVisibleOffset() const;
     uint32_t readerLayoutKey() const;
     void rememberCurrentPage();
