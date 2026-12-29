@@ -155,6 +155,27 @@ void LilygoDisplay::quickRefresh() {
     _panel.setPasses(QUICK_PASSES, FULL_PASSES);
     checkResult(_panel.partialUpdate(true));
     _panel.setPasses(4, FULL_PASSES);
+    _quickShown = true;
+}
+
+// A tapped button was inverted in QUICK_PASSES, which only half changes a
+// pixel. Where the new drawing agrees with that (the old label's letters, now
+// white), the next update would take the pixel as done and skip it: "Pause"
+// stayed behind "Play", and half black showed in a solid black bar. So every
+// pixel that differs from the last real update is driven, as if not touched.
+void LilygoDisplay::finishQuick() {
+    if (!_quickShown) return;
+    _quickShown = false;
+    if (!_shown) return;
+    const uint8_t* canvas = getBuffer();
+    for (int y = 0; y < LilygoLayout::CANVAS_H; ++y) {
+        uint8_t* reference = _panel.previousBuffer() + (y + LilygoLayout::INSET) * NATIVE_PITCH_1BPP + LilygoLayout::INSET / 8;
+        const size_t row = size_t(y) * LilygoLayout::PITCH;
+        for (int i = 0; i < LilygoLayout::PITCH; ++i) {
+            const uint8_t now = canvas[row + i];
+            reference[i] = now ^ ((now ^ reference[i]) | (now ^ _shown[row + i]));
+        }
+    }
 }
 
 uint32_t LilygoDisplay::noteShown() {
@@ -182,6 +203,7 @@ void LilygoDisplay::refresh(bool partial) {
     copyCanvas(getBuffer());
 #if defined(BOARD_METALIO_EINK4_PLUS)
     bool screenChange = false;
+    if (!_gaming) finishQuick();  // before noteShown: it compares with the last update
     const uint32_t wiped = _gaming ? 0 : noteShown();
     _wipedSinceFull += wiped;
     if (!_gaming && !_ownCleaning && _cleanOwed) {

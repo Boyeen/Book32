@@ -141,6 +141,8 @@ private:
     uint16_t _partialsSinceFull = 0;
     bool _ownCleaning = false;
     bool _cleanOwed = false;  // see oweClean
+    bool _quickShown = false;  // quickRefresh() was the last to draw: see finishQuick
+    void finishQuick();
     // The canvas as last shown (also under a grayscale image, whose panel
     // buffers can't be compared), and the black wiped off since the last flash.
     uint8_t* _shown = nullptr;
