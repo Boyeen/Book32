@@ -139,7 +139,9 @@ const NamedEntity NAMED_ENTITIES[] = {
     {"shy", 0xAD},
 };
 
-String decodeHtmlEntities(const String& input) {
+// Quotes, dashes and the ellipsis as they are, or (titles, drawn in the menus'
+// fonts) as plain ones.
+String decodeHtmlEntities(const String& input, bool typographic = false) {
     String output;
     output.reserve(input.length());
     for (int i = 0; i < static_cast<int>(input.length()); i++) {
@@ -161,6 +163,13 @@ String decodeHtmlEntities(const String& input) {
         else if (entity == "quot") output += '"';
         else if (entity == "apos") output += '\'';
         else if (entity == "nbsp" || entity == "ensp" || entity == "emsp") output += ' ';
+        else if (typographic && entity == "mdash") appendUtf8(output, 0x2014);
+        else if (typographic && entity == "ndash") appendUtf8(output, 0x2013);
+        else if (typographic && entity == "hellip") appendUtf8(output, 0x2026);
+        else if (typographic && entity == "lsquo") appendUtf8(output, 0x2018);
+        else if (typographic && entity == "rsquo") appendUtf8(output, 0x2019);
+        else if (typographic && entity == "ldquo") appendUtf8(output, 0x201C);
+        else if (typographic && entity == "rdquo") appendUtf8(output, 0x201D);
         else if (entity == "mdash") output += " -- ";
         else if (entity == "ndash") output += " - ";
         else if (entity == "hellip") output += "...";
@@ -482,20 +491,13 @@ private:
             return;
         }
 
-        String clean = decodeHtmlEntities(_text);
-        clean.replace("¶Ç8", " -- ");
-        clean.replace("¶ÇÖ", "'");
-        clean.replace("¶Çö", "'");
-        clean.replace("¶Ç£", "\"");
-        clean.replace("¶Ç¥", "\"");
+        String clean = decodeHtmlEntities(_text, true);
+        clean.replace("¶Ç8", "\xE2\x80\x94");
+        clean.replace("¶ÇÖ", "\xE2\x80\x98");
+        clean.replace("¶Çö", "\xE2\x80\x99");
+        clean.replace("¶Ç£", "\xE2\x80\x9C");
+        clean.replace("¶Ç¥", "\xE2\x80\x9D");
         clean.replace("¶Ç", " ");
-        clean.replace("\xE2\x80\x9C", "\"");
-        clean.replace("\xE2\x80\x9D", "\"");
-        clean.replace("\xE2\x80\x98", "'");
-        clean.replace("\xE2\x80\x99", "'");
-        clean.replace("\xE2\x80\x94", " -- ");
-        clean.replace("\xE2\x80\x93", " - ");
-        clean.replace("\xE2\x80\xA6", "...");
         // Spaces at either end part it from its neighbours ("Hamlet</i>," has none).
         if (clean.length() == 0 || isspace(static_cast<unsigned char>(clean[0]))) _spaceSeen = true;
         const bool spaceAfter = clean.length() > 0 && isspace(static_cast<unsigned char>(clean[clean.length() - 1]));

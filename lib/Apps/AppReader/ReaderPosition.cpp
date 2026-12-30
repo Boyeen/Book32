@@ -2,11 +2,22 @@
 
 namespace {
 
+// Saved places count a long dash as the " -- " it was once turned into (at
+// either end of a text: without the space there), a short one as " - " and an
+// ellipsis as "...": places saved by an older version still hold.
+uint32_t charactersAt(const String& text, int i) {
+    const char* at = text.c_str() + i;
+    if (at[0] != '\xE2' || at[1] != '\x80') return 1;
+    if (at[2] == '\xA6') return 3;
+    if (at[2] != '\x94' && at[2] != '\x93') return 1;
+    return (at[2] == '\x94' ? 4 : 3) - (i == 0 ? 1 : 0) - (i + 3 == static_cast<int>(text.length()) ? 1 : 0);
+}
+
 uint32_t countCodepoints(const String& text, int byteLimit = -1) {
     int limit = byteLimit < 0 ? static_cast<int>(text.length()) : min(byteLimit, static_cast<int>(text.length()));
     uint32_t count = 0;
     for (int i = 0; i < limit; i++) {
-        if ((static_cast<uint8_t>(text[i]) & 0xC0) != 0x80) count++;
+        if ((static_cast<uint8_t>(text[i]) & 0xC0) != 0x80) count += charactersAt(text, i);
     }
     return count;
 }
@@ -16,8 +27,8 @@ int byteOffsetForCodepoints(const String& text, uint32_t codepoints) {
     uint32_t seen = 0;
     for (int i = 0; i < static_cast<int>(text.length()); i++) {
         if ((static_cast<uint8_t>(text[i]) & 0xC0) != 0x80) {
-            if (seen == codepoints) return i;
-            seen++;
+            seen += charactersAt(text, i);
+            if (seen > codepoints) return i;
         }
     }
     return text.length();

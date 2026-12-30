@@ -30,14 +30,58 @@ static uint8_t nextFontByte(const char* text, int& pos, int end) {
     return 0;
 }
 
-static String toFontText(const char* text, int start, int end) {
+// The same, as the bytes to draw: FreeSans has no curly quotes, long dashes or
+// ellipsis (`last`: a font's last character), so it gets plain ones.
+struct FontBytes {
+    uint8_t count;
+    char bytes[3];
+};
+static FontBytes nextFontBytes(const char* text, int& pos, int end, int last) {
+    const uint8_t c = nextFontByte(text, pos, end);
+    if (!c) return {0, {}};
+    if (c > last) {
+        switch (c) {
+            case 0x82: case 0x91: case 0x92: return {1, {'\''}};
+            case 0x84: case 0x93: case 0x94: return {1, {'"'}};
+            case 0x85: return {3, {'.', '.', '.'}};
+            case 0x96: return {1, {'-'}};
+            case 0x97: return {2, {'-', '-'}};
+        }
+    }
+    return {1, {static_cast<char>(c)}};
+}
+
+static String toFontText(const char* text, int start, int end, int last = 255) {
     String encoded;
     encoded.reserve(end - start);
     for (int pos = start; pos < end;) {
-        uint8_t c = nextFontByte(text, pos, end);
-        if (c) encoded += static_cast<char>(c);
+        const FontBytes next = nextFontBytes(text, pos, end, last);
+        for (int i = 0; i < next.count; i++) encoded += next.bytes[i];
     }
     return encoded;
+}
+
+static bool startsWith(const char* text, const char* mark) { return strncmp(text, mark, strlen(mark)) == 0; }
+
+// A line may break after a long dash ("balloon!\u2014My"), but not before a mark
+// that closes what the dash is in.
+static bool breaksAfterDash(const char* text, int dashEnd, const char* next) {
+    if (dashEnd < 3 || !startsWith(text + dashEnd - 3, "\xE2\x80\x94") || !*next) return false;
+    if (strchr("\"').,;:!?]", *next)) return false;
+    for (const char* mark : {"\xE2\x80\x9D", "\xE2\x80\x99", "\xE2\x80\xA6", "\xE2\x80\x94"})
+        if (startsWith(next, mark)) return false;
+    return true;
+}
+
+// Where the piece of text that stays on one line ends: at a space, or after a
+// long dash.
+static int pieceEnd(const char* text, int start, int length) {
+    int end = start;
+    while (end < length && !isspace((unsigned char)text[end])) {
+        end++;
+        if (end < length && end - start >= 3 && breaksAfterDash(text, end, text + end)) break;
+    }
+    return end;
 }
 
 namespace {
@@ -249,15 +293,19 @@ int TextRenderer::joinedWidth(const std::vector<ContentNode>& content, int node)
     int width = 0;
     for (size_t i = node + 1; i < content.size() && content[i].type == CONTENT_TEXT && content[i].textNode.joined; ++i) {
         const RichTextNode& next = content[i].textNode;
+        const String& before = content[i - 1].textNode.text;
+        if (breaksAfterDash(before.c_str(), before.length(), next.text.c_str())) break;
         int unused;
         const GFXfont* font = getGFXFont(next.style, unused);
         const char* text = next.text.c_str();
         const int length = next.text.length();
-        int end = 0;
-        while (end < length && !isspace((unsigned char)text[end])) end++;
+        const int end = pieceEnd(text, 0, length);
         for (int k = 0; k < end;) {
-            const uint8_t c = nextFontByte(text, k, end);
-            if (c >= 32 && c >= font->first && c <= font->last) width += font->glyph[c - font->first].xAdvance;
+            const FontBytes bytes = nextFontBytes(text, k, end, font->last);
+            for (int b = 0; b < bytes.count; b++) {
+                const uint8_t c = bytes.bytes[b];
+                if (c >= 32 && c >= font->first && c <= font->last) width += font->glyph[c - font->first].xAdvance;
+            }
         }
         if (end < length) break;
     }
@@ -406,19 +454,29 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
                     while (wordStart < textLen && isspace((unsigned char)text[wordStart])) wordStart++;
                     if (wordStart >= textLen) { line_chars = textLen - pos; break; }
 
-                    int wordEnd = wordStart;
-                    while (wordEnd < textLen && !isspace((unsigned char)text[wordEnd])) wordEnd++;
+                    const int wordEnd = pieceEnd(text, wordStart, textLen);
                     
                     int wordWidth = 0;
                     for (int k = wordStart; k < wordEnd;) {
-                        wordWidth += _gfxCharWidths[nextFontByte(text, k, wordEnd)];
+                        const FontBytes bytes = nextFontBytes(text, k, wordEnd, font->last);
+                        for (int b = 0; b < bytes.count; b++)
+                            wordWidth += _gfxCharWidths[static_cast<uint8_t>(bytes.bytes[b])];
                     }
 
                     // The rest of a word begun in another style ("Hamlet" in
                     // italics, then a comma) stays with it; the whole word
                     // was measured when its first part was placed.
-                    const bool joined = wordStart == 0 && node.textNode.joined && line_width > 0;
-                    int spaceWidth = (line_width + segment_width > 0 && !joined) ? _gfxCharWidths[' '] : 0;
+                    bool joined = wordStart == 0 && node.textNode.joined && line_width > 0;
+                    // What follows a long dash has no space before it either,
+                    // but may go to the next line.
+                    bool afterDash = wordStart > 0 && !isspace((unsigned char)text[wordStart - 1]) &&
+                                     line_width + segment_width > 0;
+                    if (joined) {
+                        const String& before = content[currentNode - 1].textNode.text;
+                        afterDash = breaksAfterDash(before.c_str(), before.length(), text);
+                        joined = !afterDash;
+                    }
+                    int spaceWidth = (line_width + segment_width > 0 && !joined && !afterDash) ? _gfxCharWidths[' '] : 0;
                     const int fitWidth = wordWidth + (wordEnd == textLen && !joined ? joinedWidth(content, currentNode) : 0);
                     int usableWidth = _width - x_margin;
 
@@ -447,12 +505,14 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
                         
                         // Retest the word on the new line
                         spaceWidth = 0; 
+                        afterDash = false;
                     }
 
                     if (segment_width > 0 || line_width > 0) {
                         segment_width += spaceWidth;
                     }
-                    addWord(toFontText(text, wordStart, wordEnd), currentX + line_width + segment_width, wordWidth, joined);
+                    addWord(toFontText(text, wordStart, wordEnd, font->last), currentX + line_width + segment_width, wordWidth,
+                            joined || afterDash);
                     segment_width += wordWidth;
                     line_chars = wordEnd - pos;
                 }
