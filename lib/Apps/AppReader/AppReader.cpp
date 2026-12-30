@@ -1995,6 +1995,12 @@ void AppReader::drawReading() {
             else
                 snprintf(pageText, sizeof(pageText), "Page %d", _globalPageNumber);
         }
+        // The page number is in the middle of the line. A chapter title too
+        // long for the room left of it moves it beside the percentage, then
+        // takes its word "Page" as well.
+        constexpr int CHAR_W = 12, EDGE = 12, GAP = 24;
+        const char* pageLabel = pageText;
+        int pageX = (display.width() - (int)strlen(pageText) * CHAR_W) / 2;
         if (_showChapter) {
             // The table-of-contents entry the page is in (a file can hold
             // several chapters); else the file's own title.
@@ -2005,25 +2011,27 @@ void AppReader::drawReading() {
                 chapterTitle = here >= 0 ? points[here].title : _epubLoader->getChapterTitle(_currentChapter);
             }
             if (chapterTitle.length() == 0) chapterTitle = "Chapter " + String(_currentChapter + 1);
-            // Beside the page number in the middle, when there is one.
-            int titleWidth = display.width() * 0.40f;
-            if (pageText[0]) titleWidth = min(titleWidth, (display.width() - (int)strlen(pageText) * 12) / 2 - 24);
-            while (chapterTitle.length() > 0) {
-                int16_t textX, textY;
-                uint16_t textW, textH;
-                display.getTextBounds(chapterTitle, 0, 0, &textX, &textY, &textW, &textH);
-                if (textW <= titleWidth) break;
-                chapterTitle.remove(chapterTitle.length() - 1);
+            const int right = display.width() - EDGE - (_showReadingPercentage ? 4 * CHAR_W + EDGE : 0);
+            const int titleW = chapterTitle.length() * CHAR_W;
+            if (pageText[0] && EDGE + titleW + GAP > pageX) {
+                pageX = right - (int)strlen(pageLabel) * CHAR_W;
+                if (EDGE + titleW + GAP > pageX) {
+                    pageLabel += strlen("Page ");
+                    pageX = right - (int)strlen(pageLabel) * CHAR_W;
+                }
+            }
+            const int room = ((pageText[0] ? pageX - GAP : right) - EDGE) / CHAR_W;
+            if ((int)chapterTitle.length() > room) {
+                chapterTitle = chapterTitle.substring(0, max(0, room - 3));
+                chapterTitle.trim();
+                chapterTitle += "...";
             }
             display.setCursor(12, footerY);
             display.print(chapterTitle);
         }
         if (pageText[0]) {
-            int16_t textX, textY;
-            uint16_t textW, textH;
-            display.getTextBounds(pageText, 0, 0, &textX, &textY, &textW, &textH);
-            display.setCursor((display.width() - textW) / 2, footerY);
-            display.print(pageText);
+            display.setCursor(pageX, footerY);
+            display.print(pageLabel);
         }
         if (_showReadingPercentage) {
             PagePointer pageEnd = {_currentPageRender.nextNodeIndex, _currentPageRender.nextCharOffset};
