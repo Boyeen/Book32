@@ -260,11 +260,22 @@ String styleValue(const String& style, const char* property) {
     return "";
 }
 
-bool cssDeclarationIsHidden(String declaration) {
+void compactCss(String& declaration) {
     declaration.toLowerCase();
     for (int i = static_cast<int>(declaration.length()) - 1; i >= 0; i--) {
         if (isspace(static_cast<unsigned char>(declaration[i]))) declaration.remove(i, 1);
     }
+}
+
+bool cssDeclarationIsItalic(String declaration) {
+    if (declaration.length() == 0) return false;
+    compactCss(declaration);
+    return declaration.indexOf("font-style:italic") >= 0 || declaration.indexOf("font-style:oblique") >= 0 ||
+           declaration.indexOf("font:italic") >= 0;
+}
+
+bool cssDeclarationIsHidden(String declaration) {
+    compactCss(declaration);
     return declaration.indexOf("display:none") >= 0 || declaration.indexOf("visibility:hidden") >= 0;
 }
 
@@ -286,7 +297,22 @@ bool simpleClassSelector(String selector, String& className) {
     return true;
 }
 
-void collectHiddenCssClasses(String css, std::vector<String>& hiddenClasses) {
+void addSelectorClasses(const String& selectors, std::vector<String>& classes) {
+    int selectorStart = 0;
+    while (selectorStart <= static_cast<int>(selectors.length())) {
+        int comma = selectors.indexOf(',', selectorStart);
+        if (comma < 0) comma = selectors.length();
+        String className;
+        if (simpleClassSelector(selectors.substring(selectorStart, comma), className) &&
+            std::find(classes.begin(), classes.end(), className) == classes.end())
+            classes.push_back(className);
+        if (comma >= static_cast<int>(selectors.length())) break;
+        selectorStart = comma + 1;
+    }
+}
+
+// The classes a stylesheet hides, and those it sets in italics.
+void collectCssClasses(String css, std::vector<String>& hiddenClasses, std::vector<String>& italicClasses) {
     int comment = css.indexOf("/*");
     while (comment >= 0) {
         int end = css.indexOf("*/", comment + 2);
@@ -304,27 +330,9 @@ void collectHiddenCssClasses(String css, std::vector<String>& hiddenClasses) {
         if (open < 0) break;
         int close = css.indexOf('}', open + 1);
         if (close < 0) break;
-        if (cssDeclarationIsHidden(css.substring(open + 1, close))) {
-            String selectors = css.substring(cursor, open);
-            int selectorStart = 0;
-            while (selectorStart <= static_cast<int>(selectors.length())) {
-                int comma = selectors.indexOf(',', selectorStart);
-                if (comma < 0) comma = selectors.length();
-                String className;
-                if (simpleClassSelector(selectors.substring(selectorStart, comma), className)) {
-                    bool duplicate = false;
-                    for (const String& existing : hiddenClasses) {
-                        if (existing == className) {
-                            duplicate = true;
-                            break;
-                        }
-                    }
-                    if (!duplicate) hiddenClasses.push_back(className);
-                }
-                if (comma >= static_cast<int>(selectors.length())) break;
-                selectorStart = comma + 1;
-            }
-        }
+        const String declarations = css.substring(open + 1, close);
+        if (cssDeclarationIsHidden(declarations)) addSelectorClasses(css.substring(cursor, open), hiddenClasses);
+        if (cssDeclarationIsItalic(declarations)) addSelectorClasses(css.substring(cursor, open), italicClasses);
         cursor = close + 1;
     }
 }
@@ -381,8 +389,9 @@ TextAlign alignmentFromStyle(String style) {
 
 class RichHtmlStreamParser {
 public:
-    RichHtmlStreamParser(const String& documentPath, const std::vector<String>& hiddenClasses)
-        : _documentPath(documentPath), _hiddenClasses(hiddenClasses) {
+    RichHtmlStreamParser(const String& documentPath, const std::vector<String>& hiddenClasses,
+                         const std::vector<String>& italicClasses)
+        : _documentPath(documentPath), _hiddenClasses(hiddenClasses), _italicClasses(italicClasses) {
         _styles.push_back(STYLE_NORMAL);
         _nodes.reserve(64);
     }
@@ -424,6 +433,8 @@ private:
     std::vector<std::pair<String, int>> _anchors;
     std::vector<TextStyle> _styles;
     std::vector<bool> _blockStylePushed;
+    std::vector<bool> _spanStylePushed;
+    bool _spaceSeen = true;  // white space since the last node's text
     String _text;
     String _tag;
     bool _inTag = false;
@@ -439,6 +450,7 @@ private:
     int _hiddenDepth = 0;
     String _documentPath;
     const std::vector<String>& _hiddenClasses;
+    const std::vector<String>& _italicClasses;
 
     void removeSvgFallbackDuplicates() {
         if (_nodes.size() < 2) return;
@@ -457,7 +469,8 @@ private:
 
     void appendText(char c) {
         if (isspace(static_cast<unsigned char>(c))) {
-            if (_text.length() > 0 && _text[_text.length() - 1] != ' ') _text += ' ';
+            if (_text.length() == 0) _spaceSeen = true;
+            else if (_text[_text.length() - 1] != ' ') _text += ' ';
             return;
         }
         _text += c;
@@ -483,6 +496,9 @@ private:
         clean.replace("\xE2\x80\x94", " -- ");
         clean.replace("\xE2\x80\x93", " - ");
         clean.replace("\xE2\x80\xA6", "...");
+        // Spaces at either end part it from its neighbours ("Hamlet</i>," has none).
+        if (clean.length() == 0 || isspace(static_cast<unsigned char>(clean[0]))) _spaceSeen = true;
+        const bool spaceAfter = clean.length() > 0 && isspace(static_cast<unsigned char>(clean[clean.length() - 1]));
         clean.trim();
         _text = "";
         if (clean.length() == 0 || clean == "Unknown" || clean == "image" || clean == "Image" || clean == "[image]") return;
@@ -504,6 +520,8 @@ private:
         node.textNode.align = _align;
         node.textNode.isListItem = _listItem;
         node.textNode.isBlockStart = _nextBlockStart;
+        node.textNode.joined = !_spaceSeen && !_nextBlockStart && !_nodes.empty() && _nodes.back().type == CONTENT_TEXT;
+        _spaceSeen = spaceAfter;
         node.textNode.indent = _indent;
         // Books converted from PDF end a paragraph at every printed page:
         // "...clashed in the financiers'</p><p>rooms and in the...". A
@@ -520,6 +538,11 @@ private:
     }
 
     void pushStyle(TextStyle style) { _styles.push_back(style); }
+    // Inside a heading the text stays a heading; bold and italic add up.
+    void addStyle(TextStyle style) {
+        const TextStyle now = _styles.back();
+        pushStyle(now >= STYLE_HEADER1 ? now : static_cast<TextStyle>(now | style));
+    }
     void popStyle() { if (_styles.size() > 1) _styles.pop_back(); }
 
     static bool isSkippedTag(const String& name) {
@@ -532,7 +555,8 @@ private:
                name == "meta" || name == "param" || name == "source" || name == "track" || name == "wbr";
     }
 
-    bool classIsHidden(String classes) const {
+    static bool classIsIn(String classes, const std::vector<String>& list) {
+        if (classes.length() == 0 || list.empty()) return false;
         classes.toLowerCase();
         int start = 0;
         while (start < static_cast<int>(classes.length())) {
@@ -542,17 +566,22 @@ private:
             while (end < static_cast<int>(classes.length()) &&
                    !isspace(static_cast<unsigned char>(classes[end]))) end++;
             String token = classes.substring(start, end);
-            for (const String& hiddenClass : _hiddenClasses) {
-                if (token == hiddenClass) return true;
+            for (const String& listed : list) {
+                if (token == listed) return true;
             }
             start = end + 1;
         }
         return false;
     }
 
+    bool tagIsItalic(const String& raw) const {
+        return classIsIn(attributeValue(raw, "class"), _italicClasses) ||
+               cssDeclarationIsItalic(attributeValue(raw, "style"));
+    }
+
     bool tagIsHidden(const String& raw) const {
         if (cssDeclarationIsHidden(attributeValue(raw, "style"))) return true;
-        if (classIsHidden(attributeValue(raw, "class"))) return true;
+        if (classIsIn(attributeValue(raw, "class"), _hiddenClasses)) return true;
         String ariaHidden = attributeValue(raw, "aria-hidden");
         ariaHidden.trim();
         ariaHidden.toLowerCase();
@@ -650,11 +679,25 @@ private:
             return;
         }
         if (name == "b" || name == "strong") {
-            if (closing) popStyle(); else pushStyle(STYLE_BOLD);
+            if (selfClosing) return;
+            if (closing) popStyle(); else addStyle(STYLE_BOLD);
             return;
         }
-        if (name == "i" || name == "em") {
-            if (closing) popStyle(); else pushStyle(STYLE_ITALIC);
+        if (name == "i" || name == "em" || name == "cite" || name == "dfn" || name == "var") {
+            if (selfClosing) return;
+            if (closing) popStyle(); else addStyle(STYLE_ITALIC);
+            return;
+        }
+        if (name == "span") {
+            if (selfClosing) return;
+            if (!closing) {
+                const bool italic = tagIsItalic(raw);
+                _spanStylePushed.push_back(italic);
+                if (italic) addStyle(STYLE_ITALIC);
+            } else if (!_spanStylePushed.empty()) {
+                if (_spanStylePushed.back()) popStyle();
+                _spanStylePushed.pop_back();
+            }
             return;
         }
 
@@ -685,14 +728,16 @@ private:
                 String style = attributeValue(raw, "style");
                 _align = alignmentFromStyle(style);
                 _indent = indentFromStyle(style);
-                if (name == "p" && _indent == 0 && _styles.back() == STYLE_NORMAL) _indent = 30;
+                if (name == "p" && _indent == 0 && _styles.back() < STYLE_HEADER1) _indent = 30;
 
                 String className = attributeValue(raw, "class");
                 className.toLowerCase();
                 bool titleClass = className.indexOf("chapter-title") >= 0 || className.indexOf("chap-title") >= 0 ||
                                   className.indexOf("section-title") >= 0 || className.indexOf("part-title") >= 0;
-                _blockStylePushed.push_back(titleClass);
+                const bool italic = !titleClass && tagIsItalic(raw);
+                _blockStylePushed.push_back(titleClass || italic);
                 if (titleClass) pushStyle(STYLE_HEADER1);
+                else if (italic) addStyle(STYLE_ITALIC);
                 _nextBlockStart = true;
             }
             return;
@@ -790,7 +835,7 @@ bool EpubLoader::open(const char* path, bool buildReadingIndex) {
     fonts.clear();
     epubPath = String(path);
     coverHref = "";
-    hiddenCssClasses.clear();
+    hiddenCssClasses.clear(); italicCssClasses.clear();
     // Each failure is logged: the library only shows that the book did not open.
     if (zip->openZIP(path, myOpen, myClose, myRead, mySeek) != ZIP_SUCCESS) {
         Serial.printf("EPUB %s: not a readable ZIP file\n", path);
@@ -813,7 +858,7 @@ bool EpubLoader::open(const char* path, bool buildReadingIndex) {
 void EpubLoader::close() {
     if (zip) zip->closeZIP();
     if (zipFd >= 0) { ::close(zipFd); zipFd = -1; }
-    spine.clear(); toc.clear(); manifest.clear(); fonts.clear(); hiddenCssClasses.clear(); coverHref = "";
+    spine.clear(); toc.clear(); manifest.clear(); fonts.clear(); hiddenCssClasses.clear(); italicCssClasses.clear(); coverHref = "";
 }
 
 String EpubLoader::getTitle() { return bookTitle; }
@@ -1063,7 +1108,7 @@ bool EpubLoader::parseOpf(bool buildReadingIndex) {
     if (buildReadingIndex) {
         for (const String& stylesheetPath : stylesheetPaths) {
             String css = readFileFromZip(stylesheetPath.c_str());
-            if (css.length() > 0) collectHiddenCssClasses(std::move(css), hiddenCssClasses);
+            if (css.length() > 0) collectCssClasses(std::move(css), hiddenCssClasses, italicCssClasses);
         }
     }
     if (coverHref.length() == 0 && coverWrapperHref.length() > 0) {
@@ -1443,7 +1488,7 @@ std::vector<ContentNode> EpubLoader::readRichContentFromZip(const char* path) {
     if (zip->locateFile(path) != ZIP_SUCCESS) return {};
     if (zip->openCurrentFile() != ZIP_SUCCESS) return {};
 
-    RichHtmlStreamParser parser(path, hiddenCssClasses);
+    RichHtmlStreamParser parser(path, hiddenCssClasses, italicCssClasses);
     uint8_t buffer[1024];
     while (true) {
         int bytesRead = zip->readCurrentFile(buffer, sizeof(buffer));

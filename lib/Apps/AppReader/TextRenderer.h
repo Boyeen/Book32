@@ -104,6 +104,7 @@ private:
         int16_t style;
         bool justify;    // from a paragraph that may be justified
         bool centered;   // H1 / H2
+        bool joined;     // no space before it: goes on from the word before
     };
     std::vector<LineWord> _pendingLine;
     int _pendingY = 0;
@@ -122,6 +123,8 @@ private:
     uint32_t _lastFontGeneration = 0;
 
     const GFXfont* getGFXFont(TextStyle style, int& lineHeight);
+    // The width of what the nodes after `node` add to its last word.
+    int joinedWidth(const std::vector<ContentNode>& content, int node);
 public:
     // The body font, for previews of the current size and family.
     const GFXfont* bodyFont() { int unused; return getGFXFont(STYLE_NORMAL, unused); }

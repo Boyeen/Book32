@@ -38,7 +38,7 @@
 #include <utility>
 
 static const char* READER_PROGRESS_PATH = "/reader_progress.json";
-static const uint32_t READER_LAYOUT_VERSION = 7;
+static const uint32_t READER_LAYOUT_VERSION = 8;
 // /reader_progress.json keeps every book's place: room for a few dozen books.
 static const size_t READER_PROGRESS_DOC_BYTES = 16384;
 static const unsigned long PROGRESS_SAVE_DELAY_MS = 2000;

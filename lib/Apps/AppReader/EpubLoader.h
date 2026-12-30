@@ -33,6 +33,7 @@ struct RichTextNode {
     TextAlign align;
     bool isListItem;
     bool isBlockStart; // Starts a new paragraph/block
+    bool joined = false; // No space before it: the rest of the word the node before ends with
     int indent; 
     
     RichTextNode() : style(STYLE_NORMAL), align(ALIGN_LEFT), isListItem(false), isBlockStart(true), indent(0) {}
@@ -161,6 +162,7 @@ private:
     // Fonts
     std::vector<FontInfo> fonts;
     std::vector<String> hiddenCssClasses;
+    std::vector<String> italicCssClasses;
 
     struct SpineItem {
         String id;

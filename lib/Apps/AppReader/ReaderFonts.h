@@ -14,7 +14,8 @@ namespace ReaderFonts {
 // Never null: falls back to the nearest built-in size when a size cannot be
 // built. The pointer stays valid until a later get() evicts it, so call
 // setFont() with a fresh get() before drawing.
-const GFXfont* get(bool openSans, bool bold, int px);
+// Italics need BOOK32_READER_ITALIC; other boards get the upright letters.
+const GFXfont* get(bool openSans, bool bold, bool italic, int px);
 
 // True when get() can return exactly `px` for this family.
 bool exactSize(bool openSans, int px);

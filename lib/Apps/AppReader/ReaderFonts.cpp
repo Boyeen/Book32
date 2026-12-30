@@ -16,6 +16,17 @@
 #ifndef BOOK32_READER_TTF_SD
 #define BOOK32_READER_TTF_SD 0
 #endif
+#ifndef BOOK32_READER_ITALIC
+#define BOOK32_READER_ITALIC 0
+#endif
+#if BOOK32_READER_ITALIC
+#include <Fonts/FreeSansOblique9pt7b.h>
+#include <Fonts/FreeSansOblique12pt7b.h>
+#include <Fonts/FreeSansOblique18pt7b.h>
+#include <Fonts/FreeSansBoldOblique9pt7b.h>
+#include <Fonts/FreeSansBoldOblique12pt7b.h>
+#include <Fonts/FreeSansBoldOblique18pt7b.h>
+#endif
 
 #if BOOK32_READER_TTF
 #include <esp_heap_caps.h>
@@ -37,6 +48,14 @@ extern const uint8_t reader_ttf_open_sans_regular[];
 extern const uint8_t reader_ttf_open_sans_regular_end[];
 extern const uint8_t reader_ttf_open_sans_bold[];
 extern const uint8_t reader_ttf_open_sans_bold_end[];
+}
+#endif
+#if BOOK32_READER_ITALIC
+extern "C" {
+extern const uint8_t reader_ttf_open_sans_italic[];
+extern const uint8_t reader_ttf_open_sans_italic_end[];
+extern const uint8_t reader_ttf_open_sans_bold_italic[];
+extern const uint8_t reader_ttf_open_sans_bold_italic_end[];
 }
 #endif
 #endif
@@ -72,6 +91,13 @@ const BuiltIn FREE_SANS[] = {
     {35, &FreeSans18pt7b, &FreeSansBold18pt7b},
     {47, &FreeSans18pt7b, &FreeSansBold24pt7b},
 };
+#if BOOK32_READER_ITALIC
+const BuiltIn FREE_SANS_OBLIQUE[] = {
+    {18, &FreeSansOblique9pt7b, &FreeSansBoldOblique9pt7b},
+    {24, &FreeSansOblique12pt7b, &FreeSansBoldOblique12pt7b},
+    {35, &FreeSansOblique18pt7b, &FreeSansBoldOblique18pt7b},
+};
+#endif
 const int OPEN_SANS_COUNT = sizeof(OPEN_SANS) / sizeof(OPEN_SANS[0]);
 const int FREE_SANS_COUNT = sizeof(FREE_SANS) / sizeof(FREE_SANS[0]);
 
@@ -104,7 +130,7 @@ const size_t MAX_BITMAP_BYTES = 65535;
 // Coverage (0-255) at which a pixel turns black. A little under half keeps
 // thin diagonals whole, as the 1-bit rasterizer's drop-out control does.
 const uint8_t INK_THRESHOLD = 104;
-const size_t MAX_CACHED = 8;
+const size_t MAX_CACHED = 12;  // four styles of the text, and the headings
 // FreeType keeps its raster pool and bytecode state on the heap. The stack
 // must be internal RAM, which is fragmented once the reader is running, so
 // keep it small.
@@ -127,6 +153,7 @@ uint32_t codepointOf(int code) {
 
 struct Cached {
     bool bold;
+    bool italic;
     int px;
     uint32_t lastUsed;
     GFXfont font;
@@ -231,16 +258,26 @@ void freeCached(Cached* entry) {
 
 // Rasterizes one face at `px` into GFXfont tables. Runs on its own task: the
 // TrueType interpreter wants more stack than the Arduino loop has to spare.
-Cached* rasterize(bool bold, int px) {
-#if BOOK32_READER_TTF_SD
-    const TtfData& ttf = s_ttf[bold ? 1 : 0];  // loaded by runtimeFont()
-    if (!ttf.data) return nullptr;
-    const uint8_t* data = ttf.data;
-    const uint8_t* end = ttf.data + ttf.size;
-#else
-    const uint8_t* data = bold ? reader_ttf_open_sans_bold : reader_ttf_open_sans_regular;
-    const uint8_t* end = bold ? reader_ttf_open_sans_bold_end : reader_ttf_open_sans_regular_end;
+Cached* rasterize(bool bold, bool italic, int px) {
+    const uint8_t* data = nullptr;
+    const uint8_t* end = nullptr;
+#if BOOK32_READER_ITALIC
+    if (italic) {
+        data = bold ? reader_ttf_open_sans_bold_italic : reader_ttf_open_sans_italic;
+        end = bold ? reader_ttf_open_sans_bold_italic_end : reader_ttf_open_sans_italic_end;
+    }
 #endif
+    if (!data) {
+#if BOOK32_READER_TTF_SD
+        const TtfData& ttf = s_ttf[bold ? 1 : 0];  // loaded by runtimeFont()
+        if (!ttf.data) return nullptr;
+        data = ttf.data;
+        end = ttf.data + ttf.size;
+#else
+        data = bold ? reader_ttf_open_sans_bold : reader_ttf_open_sans_regular;
+        end = bold ? reader_ttf_open_sans_bold_end : reader_ttf_open_sans_regular_end;
+#endif
+    }
 
     FT_MemoryRec_ memory = {nullptr, ftAlloc, ftFree, ftRealloc};
     FT_Library library = nullptr;
@@ -338,6 +375,7 @@ Cached* rasterize(bool bold, int px) {
                                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (fitted) bitmap = fitted;
         entry->bold = bold;
+        entry->italic = italic;
         entry->px = px;
         entry->bitmap = bitmap;
         entry->glyphs = glyphs;
@@ -362,6 +400,7 @@ Cached* rasterize(bool bold, int px) {
 
 struct BuildJob {
     bool bold;
+    bool italic;
     int px;
     Cached* result;
     SemaphoreHandle_t done;
@@ -370,15 +409,15 @@ struct BuildJob {
 
 void buildTask(void* parameter) {
     BuildJob* job = static_cast<BuildJob*>(parameter);
-    job->result = rasterize(job->bold, job->px);
+    job->result = rasterize(job->bold, job->italic, job->px);
     job->stackLeft = uxTaskGetStackHighWaterMark(nullptr);
     xSemaphoreGive(job->done);
     vTaskDelete(nullptr);
 }
 
-Cached* build(bool bold, int px) {
+Cached* build(bool bold, bool italic, int px) {
     const unsigned long startedAt = millis();
-    BuildJob job = {bold, px, nullptr, xSemaphoreCreateBinary(), 0};
+    BuildJob job = {bold, italic, px, nullptr, xSemaphoreCreateBinary(), 0};
     if (!job.done) return nullptr;
     if (xTaskCreate(buildTask, "readerFont", BUILD_STACK_BYTES, &job, 1, nullptr) != pdPASS) {
         vSemaphoreDelete(job.done);
@@ -388,18 +427,18 @@ Cached* build(bool bold, int px) {
     }
     xSemaphoreTake(job.done, portMAX_DELAY);
     vSemaphoreDelete(job.done);
-    Serial.printf("ReaderFonts: Open Sans %s %d px, weight %d, %s in %lums (stack unused %u of %u)\n",
-                  bold ? "Bold" : "Regular", px, s_weight, job.result ? "built" : "FAILED", millis() - startedAt,
+    Serial.printf("ReaderFonts: Open Sans %s%s %d px, weight %d, %s in %lums (stack unused %u of %u)\n",
+                  bold ? "Bold" : "Regular", italic ? " Italic" : "", px, s_weight, job.result ? "built" : "FAILED", millis() - startedAt,
                   static_cast<unsigned>(job.stackLeft), static_cast<unsigned>(BUILD_STACK_BYTES));
     return job.result;
 }
 
-const GFXfont* runtimeFont(bool bold, int px) {
+const GFXfont* runtimeFont(bool bold, bool italic, int px) {
     int freeSlot = -1, oldest = 0;
     for (size_t i = 0; i < MAX_CACHED; i++) {
         Cached* entry = s_cache[i];
         if (!entry) { if (freeSlot < 0) freeSlot = static_cast<int>(i); continue; }
-        if (entry->bold == bold && entry->px == px) {
+        if (entry->bold == bold && entry->italic == italic && entry->px == px) {
             entry->lastUsed = ++s_useCounter;
             return &entry->font;
         }
@@ -407,9 +446,9 @@ const GFXfont* runtimeFont(bool bold, int px) {
     }
 
 #if BOOK32_READER_TTF_SD
-    if (!loadTtf(bold).data) return nullptr;
+    if (!italic && !loadTtf(bold).data) return nullptr;
 #endif
-    Cached* built = build(bold, px);
+    Cached* built = build(bold, italic, px);
     if (!built) return nullptr;
     built->lastUsed = ++s_useCounter;
     s_generation++;
@@ -425,12 +464,26 @@ const GFXfont* runtimeFont(bool bold, int px) {
 
 }  // namespace
 
-const GFXfont* get(bool openSans, bool bold, int px) {
+const GFXfont* get(bool openSans, bool bold, bool italic, int px) {
     const BuiltIn* table = openSans ? OPEN_SANS : FREE_SANS;
+#if BOOK32_READER_ITALIC
+    if (italic) {
+        // As large as the upright letters beside it, which may be of the
+        // nearest built-in size.
+        const int beside = exactSize(openSans, px) ? px : nearestBuiltIn(table, px, false).px;
+        if (!openSans) {
+            const BuiltIn& slanted = FREE_SANS_OBLIQUE[beside <= 18 ? 0 : beside <= 24 ? 1 : 2];
+            return bold ? slanted.bold : slanted.regular;
+        }
+#if BOOK32_READER_TTF
+        if (const GFXfont* font = runtimeFont(bold, true, beside)) return font;
+#endif
+    }
+#endif
 #if BOOK32_READER_TTF
     // A heavier weight is only made on the device, at every size.
     if (openSans && s_weight) {
-        if (const GFXfont* font = runtimeFont(bold, px)) return font;
+        if (const GFXfont* font = runtimeFont(bold, false, px)) return font;
     }
 #endif
     if (const GFXfont* exact = builtInExact(table, px, bold)) {
@@ -438,7 +491,7 @@ const GFXfont* get(bool openSans, bool bold, int px) {
     }
 #if BOOK32_READER_TTF
     if (openSans) {
-        if (const GFXfont* font = runtimeFont(bold, px)) return font;
+        if (const GFXfont* font = runtimeFont(bold, false, px)) return font;
     }
 #endif
     const BuiltIn& nearest = nearestBuiltIn(table, px, bold);

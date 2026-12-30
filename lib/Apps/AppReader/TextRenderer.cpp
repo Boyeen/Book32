@@ -226,21 +226,42 @@ const GFXfont* TextRenderer::getGFXFont(TextStyle style, int& lineHeight) {
     const int top = max(body, ReaderFontSize::MAX_PX);
     int px = body;
     bool bold = true;
+    const bool italic = style == STYLE_ITALIC || style == STYLE_BOLD_ITALIC;
     switch (style) {
         case STYLE_HEADER1: px = min(top, max(47, (body * 135 + 50) / 100)); break;
         case STYLE_HEADER2: px = min(top, max(35, (body * 120 + 50) / 100)); break;
         case STYLE_HEADER3: px = min(top, max(24, (body * 110 + 50) / 100)); break;
         case STYLE_HEADER4: break;
-        case STYLE_BOLD:    break;
+        case STYLE_BOLD:
+        case STYLE_BOLD_ITALIC: break;
         default:            bold = false; break;
     }
-    const GFXfont* font = ReaderFonts::get(_useOpenSans, bold, px);
+    const GFXfont* font = ReaderFonts::get(_useOpenSans, bold, italic, px);
 
     // Line height = the font's own advance plus a little leading. Deriving it
     // from the font keeps vertical spacing, word-wrap and page breaks correct
     // for any size instead of relying on hand-tuned constants.
     lineHeight = font->yAdvance + 2;
     return font;
+}
+
+int TextRenderer::joinedWidth(const std::vector<ContentNode>& content, int node) {
+    int width = 0;
+    for (size_t i = node + 1; i < content.size() && content[i].type == CONTENT_TEXT && content[i].textNode.joined; ++i) {
+        const RichTextNode& next = content[i].textNode;
+        int unused;
+        const GFXfont* font = getGFXFont(next.style, unused);
+        const char* text = next.text.c_str();
+        const int length = next.text.length();
+        int end = 0;
+        while (end < length && !isspace((unsigned char)text[end])) end++;
+        for (int k = 0; k < end;) {
+            const uint8_t c = nextFontByte(text, k, end);
+            if (c >= 32 && c >= font->first && c <= font->last) width += font->glyph[c - font->first].xAdvance;
+        }
+        if (end < length) break;
+    }
+    return width;
 }
 
 // Text runs from x = 35 to the same distance from the right edge.
@@ -257,8 +278,9 @@ void TextRenderer::flushLine(Book32Display& display, bool wrapped, bool draw) {
 
     // Spread what is left of the line over its gaps. Only lines that wrapped:
     // a paragraph's last line and one before a forced break stay as they are.
-    int extra = 0;
-    if (wrapped && _justify && count > 1) {
+    int extra = 0, gaps = 0;
+    for (int i = 1; i < count; i++) gaps += !_pendingLine[i].joined;
+    if (wrapped && _justify && gaps > 0) {
         bool justifiable = true;
         for (const LineWord& word : _pendingLine) {
             if (!word.justify || word.centered) { justifiable = false; break; }
@@ -266,10 +288,11 @@ void TextRenderer::flushLine(Book32Display& display, bool wrapped, bool draw) {
         if (justifiable) extra = max(0, (_width - TEXT_MARGIN) - lineEnd);
     }
 
-    int lastStyle = -1;
+    int lastStyle = -1, gap = 0;
     for (int i = 0; i < count; i++) {
         LineWord& word = _pendingLine[i];
-        const int x = word.x + shift + (extra > 0 ? (extra * i) / (count - 1) : 0);
+        if (i > 0 && !word.joined) gap++;
+        const int x = word.x + shift + (extra > 0 ? (extra * gap) / gaps : 0);
         if (draw) {
             if (word.style != lastStyle) {
                 int unused;
@@ -342,10 +365,10 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
                                      style != STYLE_HEADER3 && style != STYLE_HEADER4 &&
                                      node.textNode.align != ALIGN_CENTER &&
                                      node.textNode.align != ALIGN_RIGHT;
-            auto addWord = [&](String text, int x, int width) {
+            auto addWord = [&](String text, int x, int width, bool joined = false) {
                 if (_pendingLine.empty()) _pendingY = y;
                 _pendingLine.push_back({std::move(text), x, width, static_cast<int16_t>(style),
-                                        justifiable, centered});
+                                        justifiable, centered, joined});
             };
 
             if (node.textNode.isBlockStart && currentOffset == 0) {
@@ -391,10 +414,15 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
                         wordWidth += _gfxCharWidths[nextFontByte(text, k, wordEnd)];
                     }
 
-                    int spaceWidth = (line_width + segment_width > 0) ? _gfxCharWidths[' '] : 0;
+                    // The rest of a word begun in another style ("Hamlet" in
+                    // italics, then a comma) stays with it; the whole word
+                    // was measured when its first part was placed.
+                    const bool joined = wordStart == 0 && node.textNode.joined && line_width > 0;
+                    int spaceWidth = (line_width + segment_width > 0 && !joined) ? _gfxCharWidths[' '] : 0;
+                    const int fitWidth = wordWidth + (wordEnd == textLen && !joined ? joinedWidth(content, currentNode) : 0);
                     int usableWidth = _width - x_margin;
 
-                    if (currentX + line_width + segment_width + spaceWidth + wordWidth > usableWidth && (line_width + segment_width) > 0) {
+                    if (!joined && currentX + line_width + segment_width + spaceWidth + fitWidth > usableWidth && (line_width + segment_width) > 0) {
                         // Word doesn't fit on this line
                         if (y + nodeLineHeight > maxY) {
                             flushLine(display, true, draw);
@@ -424,7 +452,7 @@ RenderResult TextRenderer::renderRichPageDynamic(Book32Display& display, const s
                     if (segment_width > 0 || line_width > 0) {
                         segment_width += spaceWidth;
                     }
-                    addWord(toFontText(text, wordStart, wordEnd), currentX + line_width + segment_width, wordWidth);
+                    addWord(toFontText(text, wordStart, wordEnd), currentX + line_width + segment_width, wordWidth, joined);
                     segment_width += wordWidth;
                     line_chars = wordEnd - pos;
                 }
