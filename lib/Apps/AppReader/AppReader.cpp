@@ -1520,6 +1520,13 @@ void AppReader::nextPage() {
 void AppReader::prevPage() {
     _turnDirection = -1;
     if (!_pageHistory.empty()) {
+        // The last page known before this one need not be the page before it:
+        // after another book, a new text size or a jump only the chapter's
+        // start may be known, and page-back went there. The pages between are
+        // laid out (just the one, when it is the page before).
+        const PagePointer known = _pageHistory.back();
+        _pageHistory.pop_back();
+        for (const PagePointer& page : layOutPages(known, &_currentPagePointer)) _pageHistory.push_back(page);
         _currentPagePointer = _pageHistory.back();
         _pageHistory.pop_back();
         if (_globalPageNumber > 1) _globalPageNumber--; // Decrement global page counter
@@ -1530,9 +1537,7 @@ void AppReader::prevPage() {
     } else {
         // Go to previous chapter
         if (_currentChapter > 0) {
-            // NOTE: Going to the "last page" of the previous chapter is tricky
-            // because we don't know where it starts without rendering it.
-            // For now, we go to the start of the previous chapter.
+            // To its last page (prevChapter).
             if (_globalPageNumber > 1) _globalPageNumber--; // Decrement for prev chapter
             _currentPageRenderValid = false;
             prevChapter();
@@ -1559,11 +1564,12 @@ void AppReader::prevChapter() {
                 _pageHistory.clear();
                 if (_textRenderer) _textRenderer->clearCache();
 
-                if (_pageCache.isChapterComplete(static_cast<uint16_t>(tryChapter))) {
-                    std::vector<uint32_t> pages = _pageCache.pagesForChapter(static_cast<uint16_t>(tryChapter));
-                    if (!pages.empty()) {
-                        _currentPagePointer = ReaderPosition::fromVisibleOffset(_currentRichContent, pages.back());
-                    }
+                const std::vector<uint32_t> pages = _pageCache.pagesForChapter(static_cast<uint16_t>(tryChapter));
+                if (!pages.empty())
+                    _currentPagePointer = ReaderPosition::fromVisibleOffset(_currentRichContent, pages.back());
+                if (_textRenderer && !_pageCache.isChapterComplete(static_cast<uint16_t>(tryChapter))) {
+                    _currentPagePointer = layOutPages(_currentPagePointer, nullptr).back();
+                    _pageCache.markChapterComplete(static_cast<uint16_t>(tryChapter));
                 }
                 rebuildPageHistory();
                 rememberCurrentPage();
@@ -2243,6 +2249,33 @@ void AppReader::resetPageCacheForLayout() {
 void AppReader::rememberCurrentPage() {
     if (_currentRichContent.empty() || _currentChapter < 0) return;
     _pageCache.rememberPage(static_cast<uint16_t>(_currentChapter), currentVisibleOffset());
+}
+
+std::vector<PagePointer> AppReader::layOutPages(PagePointer from, const PagePointer* until) {
+    const auto before = [](const PagePointer& a, const PagePointer& b) {
+        return a.nodeIndex != b.nodeIndex ? a.nodeIndex < b.nodeIndex : a.charOffset < b.charOffset;
+    };
+    std::vector<PagePointer> starts{from};
+    if (!_textRenderer) return starts;
+    Book32Display& display = DisplayMgr::getInstance().getDisplay();
+    const uint32_t started = millis();
+    while (true) {
+        const RenderResult page = _textRenderer->renderRichPageDynamic(display, _currentRichContent, from.nodeIndex,
+                                                                       from.charOffset, -2, 0, false);
+        const PagePointer next = {page.nextNodeIndex, page.nextCharOffset};
+        if (!page.pageFull || !before(from, next) || (until && !before(next, *until))) break;
+        starts.push_back(from = next);
+    }
+    _textRenderer->clearCache();
+    if (starts.size() > 1) {
+        std::vector<uint32_t> offsets;
+        for (const PagePointer& start : starts)
+            offsets.push_back(ReaderPosition::toVisibleOffset(_currentRichContent, start));
+        _pageCache.rememberPages(static_cast<uint16_t>(_currentChapter), offsets);
+        Serial.printf("Reader: %u pages laid out for page-back in %lu ms\n", unsigned(starts.size()),
+                      (unsigned long)(millis() - started));
+    }
+    return starts;
 }
 
 void AppReader::rebuildPageHistory() {

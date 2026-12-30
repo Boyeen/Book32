@@ -248,6 +248,9 @@ private:
     uint32_t readerLayoutKey() const;
     void rememberCurrentPage();
     void rebuildPageHistory();
+    // The starts of the pages from `from` up to the one that reaches `until`,
+    // or to the chapter's last page when that is null. Never empty.
+    std::vector<PagePointer> layOutPages(PagePointer from, const PagePointer* until);
     void resetPageCacheForLayout();
 
     // Page books (AppReaderPages.cpp): CBZ manga and converted PDFs, one

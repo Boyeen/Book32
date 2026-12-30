@@ -109,6 +109,24 @@ bool ReaderPageCache::rememberPage(uint16_t chapter, uint32_t visibleOffset) {
     return true;
 }
 
+void ReaderPageCache::rememberPages(uint16_t chapter, const std::vector<uint32_t>& visibleOffsets) {
+    std::vector<CacheRecord> records;
+    for (uint32_t offset : visibleOffsets) {
+        const bool known = std::any_of(_pages.begin(), _pages.end(), [&](const PageStart& page) {
+            return page.chapter == chapter && page.visibleOffset == offset;
+        });
+        if (known) continue;
+        _pages.push_back({chapter, offset});
+        if (_recordCount + records.size() < MAX_RECORDS) records.push_back({chapter, 0, offset});
+    }
+    if (!_ready || records.empty()) return;
+    File file = EbookFS.open(CACHE_PATH, FILE_APPEND);
+    if (!file) return;
+    const size_t bytes = records.size() * sizeof(CacheRecord);
+    if (file.write(reinterpret_cast<const uint8_t*>(records.data()), bytes) == bytes) _recordCount += records.size();
+    file.close();
+}
+
 bool ReaderPageCache::markChapterComplete(uint16_t chapter) {
     if (isChapterComplete(chapter)) return true;
     if (!appendRecord(chapter, RECORD_COMPLETE, 0)) return false;

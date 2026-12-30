@@ -9,6 +9,8 @@ public:
     void clearMemory();
 
     bool rememberPage(uint16_t chapter, uint32_t visibleOffset);
+    // Several at once: one write to the card.
+    void rememberPages(uint16_t chapter, const std::vector<uint32_t>& visibleOffsets);
     bool markChapterComplete(uint16_t chapter);
     bool isChapterComplete(uint16_t chapter) const;
     std::vector<uint32_t> pagesForChapter(uint16_t chapter) const;
