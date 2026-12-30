@@ -1420,6 +1420,7 @@ void AppReader::closeBook(bool markInactive) {
     }
     _progressSavePending = false;
     _returnChapter = -1;
+    endPageCount();
     if (_epubLoader) { _epubLoader->close(); delete _epubLoader; _epubLoader = nullptr; }
     if (_textRenderer) { delete _textRenderer; _textRenderer = nullptr; }
     _menuOpen = false;
@@ -1490,9 +1491,6 @@ void AppReader::nextPage() {
         _currentPagePointer.charOffset = result.nextCharOffset;
         rememberCurrentPage();
         
-        // Increment global page counter
-        _globalPageNumber++;
-        
         // Clear cache since we're moving to a new page
         _textRenderer->clearCache();
         _currentPageRenderValid = false;
@@ -1507,7 +1505,6 @@ void AppReader::nextPage() {
             _pageCache.markChapterComplete(static_cast<uint16_t>(_currentChapter));
             // Save current chapter state to history
             _pageHistory.push_back(_currentPagePointer);
-            _globalPageNumber++; // Next page in next chapter
             loadChapter(_currentChapter + 1);
             ++_turnsSinceJump;
             clearReturnIfPassed();
@@ -1529,7 +1526,6 @@ void AppReader::prevPage() {
         for (const PagePointer& page : layOutPages(known, &_currentPagePointer)) _pageHistory.push_back(page);
         _currentPagePointer = _pageHistory.back();
         _pageHistory.pop_back();
-        if (_globalPageNumber > 1) _globalPageNumber--; // Decrement global page counter
         if (_textRenderer) _textRenderer->clearCache();
         _currentPageRenderValid = false;
         queueProgressSave();
@@ -1538,7 +1534,6 @@ void AppReader::prevPage() {
         // Go to previous chapter
         if (_currentChapter > 0) {
             // To its last page (prevChapter).
-            if (_globalPageNumber > 1) _globalPageNumber--; // Decrement for prev chapter
             _currentPageRenderValid = false;
             prevChapter();
             queueProgressSave();
@@ -1970,7 +1965,6 @@ void AppReader::drawReading() {
     display.holdRefresh(flipDirection != 0);
 #endif
     
-    // Page numbers: use _globalPageNumber which is tracked at runtime
     int currentPageNum = _pageHistory.size();  // For render cache key
     const uint32_t chapterLength = _showReadingPercentage
                                        ? ReaderPosition::totalVisibleLength(_currentRichContent)
@@ -1986,6 +1980,7 @@ void AppReader::drawReading() {
                                                                 _currentPagePointer.charOffset,
                                                                 currentPageNum, _globalPageNumber, true);
         _currentPageRenderValid = true;
+        updatePageNumber();
         // The footer is deliberately drawn outside TextRenderer so its
         // visibility never affects pagination or the page cache.
         display.setFont(NULL);
@@ -1993,6 +1988,13 @@ void AppReader::drawReading() {
         display.setTextColor(GxEPD_BLACK);
 
         const int footerY = display.height() - 24;
+        char pageText[32] = "";
+        if (_showPageNumber && _pageNumberKnown) {
+            if (_pageCount.complete())
+                snprintf(pageText, sizeof(pageText), "Page %d of %d", _globalPageNumber, _pageCount.total());
+            else
+                snprintf(pageText, sizeof(pageText), "Page %d", _globalPageNumber);
+        }
         if (_showChapter) {
             // The table-of-contents entry the page is in (a file can hold
             // several chapters); else the file's own title.
@@ -2003,19 +2005,20 @@ void AppReader::drawReading() {
                 chapterTitle = here >= 0 ? points[here].title : _epubLoader->getChapterTitle(_currentChapter);
             }
             if (chapterTitle.length() == 0) chapterTitle = "Chapter " + String(_currentChapter + 1);
+            // Beside the page number in the middle, when there is one.
+            int titleWidth = display.width() * 0.40f;
+            if (pageText[0]) titleWidth = min(titleWidth, (display.width() - (int)strlen(pageText) * 12) / 2 - 24);
             while (chapterTitle.length() > 0) {
                 int16_t textX, textY;
                 uint16_t textW, textH;
                 display.getTextBounds(chapterTitle, 0, 0, &textX, &textY, &textW, &textH);
-                if (textW <= display.width() * 0.40f) break;
+                if (textW <= titleWidth) break;
                 chapterTitle.remove(chapterTitle.length() - 1);
             }
             display.setCursor(12, footerY);
             display.print(chapterTitle);
         }
-        if (_showPageNumber) {
-            char pageText[24];
-            snprintf(pageText, sizeof(pageText), "Page %d", _globalPageNumber);
+        if (pageText[0]) {
             int16_t textX, textY;
             uint16_t textW, textH;
             display.getTextBounds(pageText, 0, 0, &textX, &textY, &textW, &textH);
@@ -2150,7 +2153,10 @@ void AppReader::update() {
 #if BOOK32_HAS_TOUCH
         && !_menuOpen
 #endif
-    ) prepareNextPictures();
+    ) {
+        prepareNextPictures();
+        countPages();
+    }
     // A new name from the web page: repaint the header.
     if (_state == VIEW_LIBRARY && _shelfTitleRevision != ShelfName::revision() && !_needsRedraw) {
         _libraryHeaderOnly = true;
@@ -2244,6 +2250,97 @@ void AppReader::resetPageCacheForLayout() {
     _pageCache.begin(_currentBookPath, _currentBookSize, _currentBookFingerprint, readerLayoutKey());
     _pageHistory.clear();
     if (!_currentRichContent.empty()) rememberCurrentPage();
+    beginPageCount();
+}
+
+// --- Page numbers ----------------------------------------------------------------
+
+void AppReader::beginPageCount() {
+    endPageCount();
+    if (!_epubLoader) return;
+    _pageCount.begin(_currentBookPath, _currentBookFingerprint, readerLayoutKey(), _epubLoader->getChapterCount());
+}
+
+void AppReader::endPageCount() {
+    dropCountedSection();
+    _countRenderer.reset();
+    _countStartedAt = 0;
+    _pageCount.save();
+    _pageCount.clear();
+}
+
+void AppReader::dropCountedSection() {
+    if (_epubLoader) _epubLoader->cancelSectionScan();
+    _countSection = -1;
+    _countLoaded = false;
+    std::vector<ContentNode>().swap(_countContent);
+    _countStarts.clear();
+}
+
+void AppReader::countPages() {
+    // About as long as a pass of the loop takes anyway: a tap never waits.
+    constexpr uint32_t SLICE_MS = 15;
+    if (!_nextPicturesReady || _needsRedraw || !_currentPageRenderValid || !_textRenderer ||
+        _pageCount.complete() || millis() - _readingDrawnAt < 700 || InputMgr::getInstance().touching())
+        return;
+    BatteryMgr::getInstance().resetIdleTimer();  // full speed
+    if (!_countStartedAt) _countStartedAt = millis();
+    // The page moved on to another section: its text is gone.
+    if (_countSection >= 0 && _countingCurrent && _countSection != _currentChapter) dropCountedSection();
+    if (_countSection < 0) {
+        const int section = _pageCount.nextSection(_currentChapter);
+        if (section < 0) return;
+        _countingCurrent = section == _currentChapter && !_currentRichContent.empty();
+        if (!_countingCurrent && !_epubLoader->beginSectionScan(section)) {
+            _pageCount.setSection(section, {});  // unreadable: the reader skips it too
+            return;
+        }
+        _countSection = section;
+        _countLoaded = _countingCurrent;
+        _countFrom = {0, 0};
+        _countStarts.clear();
+        return;
+    }
+    if (!_countLoaded) {
+        if (!_epubLoader->scanning()) { dropCountedSection(); return; }  // a picture was read meanwhile
+        if (!_epubLoader->scanSection(SLICE_MS)) return;
+        _countContent = _epubLoader->takeSectionScan();
+        _countLoaded = true;
+        return;
+    }
+    const std::vector<ContentNode>& content = _countingCurrent ? _currentRichContent : _countContent;
+    Book32Display& display = DisplayMgr::getInstance().getDisplay();
+    if (!_countRenderer) {
+        _countRenderer.reset(new TextRenderer(display.width(), display.height(), _fontPx, _useOpenSans));
+        _countRenderer->setJustify(_justify);
+        _countRenderer->calculateDimensions();
+    }
+    const uint32_t started = millis();
+    bool more = !content.empty();
+    while (more && millis() - started < SLICE_MS) {
+        _countStarts.push_back(ReaderPosition::toVisibleOffset(content, _countFrom));
+        const RenderResult page = _countRenderer->renderRichPageDynamic(display, content, _countFrom.nodeIndex,
+                                                                        _countFrom.charOffset, -2, 0, false);
+        const bool onward = page.nextNodeIndex > _countFrom.nodeIndex ||
+                            (page.nextNodeIndex == _countFrom.nodeIndex && page.nextCharOffset > _countFrom.charOffset);
+        more = page.pageFull && onward;
+        _countFrom = {page.nextNodeIndex, page.nextCharOffset};
+    }
+    if (more) return;
+    _pageCount.setSection(_countSection, std::move(_countStarts));
+    dropCountedSection();
+    if (!_pageCount.complete()) return;
+    _countRenderer.reset();
+    const unsigned long counted = millis();
+    _pageCount.save();
+    Serial.printf("Reader: %d pages counted in %lu ms, saved in %lu ms\n", _pageCount.total(),
+                  counted - _countStartedAt, millis() - counted);
+}
+
+// The number comes from the place in the book, never from the turns made.
+void AppReader::updatePageNumber() {
+    _pageNumberKnown = !_currentRichContent.empty() &&
+                       _pageCount.pageAt(_currentChapter, currentVisibleOffset(), _globalPageNumber);
 }
 
 void AppReader::rememberCurrentPage() {
@@ -2903,68 +3000,11 @@ int AppReader::currentTocPoint(const std::vector<EpubLoader::TocPoint>& points) 
 }
 
 // Opens the entry's section and starts a page at its id.
-// The part of the book (0..1, by size) that a section is.
-float AppReader::sectionShare(int section) const {
-    const int count = _epubLoader->getChapterCount();
-    const float start = _epubLoader->calculateBookProgress(section, 0.0f);
-    const float end = section + 1 < count ? _epubLoader->calculateBookProgress(section + 1, 0.0f) : 1.0f;
-    return max(0.0f, end - start);
-}
-
-// Pages in the whole book, from the sections already laid out to the end at
-// this text size; 0 when too few are.
-float AppReader::pagesPerBook() const {
-    float pages = 0.0f, share = 0.0f;
-    for (int c = 0; c < _epubLoader->getChapterCount(); ++c) {
-        if (!_pageCache.isChapterComplete(static_cast<uint16_t>(c))) continue;
-        pages += _pageCache.pagesForChapter(static_cast<uint16_t>(c)).size();
-        share += sectionShare(c);
-    }
-    return share >= 0.05f ? pages / share : 0.0f;
-}
-
-// After a jump: the page's number in the book. Sections already laid out
-// count their pages; the others are estimated by size. With nothing to go
-// on, the number stays as it was.
-void AppReader::setPageNumberAfterJump(float fallbackPagesPerBook) {
-    float perBook = pagesPerBook();
-    if (perBook <= 0.0f) perBook = fallbackPagesPerBook;
-    if (perBook <= 0.0f || _currentRichContent.empty()) return;
-    float before = 0.0f;
-    for (int c = 0; c < _currentChapter; ++c) {
-        if (_pageCache.isChapterComplete(static_cast<uint16_t>(c)))
-            before += _pageCache.pagesForChapter(static_cast<uint16_t>(c)).size();
-        else
-            before += sectionShare(c) * perBook;
-    }
-    const uint32_t target = currentVisibleOffset();
-    const std::vector<uint32_t> pages = _pageCache.pagesForChapter(static_cast<uint16_t>(_currentChapter));
-    float inSection = 0.0f;
-    if (_pageCache.isChapterComplete(static_cast<uint16_t>(_currentChapter)) ||
-        (!pages.empty() && pages.back() >= target)) {
-        for (uint32_t start : pages) if (start < target) inSection += 1.0f;  // pages laid out before it
-    } else {
-        const uint32_t length = ReaderPosition::totalVisibleLength(_currentRichContent);
-        if (length > 0) inSection = sectionShare(_currentChapter) * perBook * (target / static_cast<float>(length));
-    }
-    _globalPageNumber = max(1, static_cast<int>(before + inSection + 0.5f) + 1);
-}
-
 void AppReader::jumpToTocPoint(const EpubLoader::TocPoint& point) {
-    // Pages per book from the reading so far, should no section be laid out
-    // to its end yet: the page number over how far into the book it is.
-    float fallbackPerBook = 0.0f;
-    {
-        const uint32_t length = ReaderPosition::totalVisibleLength(_currentRichContent);
-        const float fraction = length > 0 ? min(1.0f, currentVisibleOffset() / static_cast<float>(length)) : 0.0f;
-        const float progress = _epubLoader->calculateBookProgress(_currentChapter, fraction);
-        if (progress > 0.01f) fallbackPerBook = (_globalPageNumber - 1) / progress;
-    }
     loadChapter(point.section);
     _returnAhead = false;
     _turnsSinceJump = 0;  // clearReturnIfPassed() looks again from here
     if (_currentChapter != point.section || point.fragment.length() == 0) {
-        if (_currentChapter == point.section) setPageNumberAfterJump(fallbackPerBook);
         clearReturnIfPassed();
         queueProgressSave();
         return;
@@ -2980,10 +3020,9 @@ void AppReader::jumpToTocPoint(const EpubLoader::TocPoint& point) {
         _currentPageRenderValid = false;
         _needsRedraw = true;
     }
-    setPageNumberAfterJump(fallbackPerBook);
     clearReturnIfPassed();
-    Serial.printf("Reader: chapter jump to \"%s\" (section %d, #%s), page %d\n", point.title.c_str(),
-                  point.section, point.fragment.c_str(), _globalPageNumber);
+    Serial.printf("Reader: chapter jump to \"%s\" (section %d, #%s)\n", point.title.c_str(),
+                  point.section, point.fragment.c_str());
     queueProgressSave();
 }
 
@@ -3007,14 +3046,12 @@ void AppReader::returnToPlace() {
     if (_returnChapter < 0 || !_epubLoader) return;
     const int chapter = _returnChapter;
     const uint32_t offset = _returnOffset;
-    const int page = _returnGlobalPage;
     _returnChapter = -1;
     if (chapter != _currentChapter || _currentRichContent.empty()) loadChapter(chapter);
     if (_currentChapter == chapter) {
         _currentPagePointer = ReaderPosition::fromVisibleOffset(_currentRichContent, offset);
         rebuildPageHistory();
         rememberCurrentPage();
-        if (page > 0) _globalPageNumber = page;
         _currentPageRenderValid = false;
         _needsRedraw = true;
     }
@@ -3112,7 +3149,9 @@ void AppReader::drawChapters() {
             // Back to the place being read before the first jump.
             const MenuRect r(layout.margin, layout.top, w - layout.margin * 2, layout.rowH - 6);
             String label = "Back to your place: " + _returnTitle;
-            if (_returnGlobalPage > 0) label += ", page " + String(_returnGlobalPage);
+            int page = _returnGlobalPage;
+            _pageCount.pageAt(_returnChapter, _returnOffset, page);
+            if (page > 0) label += ", page " + String(page);
             const int maxW = r.w - 24;
             while (label.length() > 1 && fonts.getTextWidth(label.c_str(), FONT_SIZE_BODY) > maxW)
                 label.remove(label.length() - 1);
@@ -3362,6 +3401,8 @@ bool savePosition(const String& filename, int chapter) {
 void forget(const String& filename) {
     const String cache = cachePath("/" + filename);
     if (EbookFS.exists(cache)) EbookFS.remove(cache);
+    const String count = ReaderPageCount::pathFor("/" + filename);
+    if (EbookFS.exists(count)) EbookFS.remove(count);
 }
 
 }  // namespace ReaderChapters

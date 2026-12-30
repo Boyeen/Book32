@@ -71,6 +71,7 @@ public:
     // button's own action. Main loop only.
     void setTouchLocked(bool locked, std::function<void()> onSideKey = nullptr);
     bool touchLocked() const { return _touchLocked; }
+    bool touching() const { return _touchDown; }  // a finger is on the screen
 #endif
 
 private:

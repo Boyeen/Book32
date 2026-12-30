@@ -818,6 +818,15 @@ int32_t mySeek(void *p, int32_t position, int iType) {
     return (int32_t)lseek(zipFd, position, iType);
 }
 
+struct EpubLoader::SectionScan {
+    SectionScan(const String& path, const std::vector<String>& hidden, const std::vector<String>& italic)
+        : parser(path, hidden, italic) {}
+    RichHtmlStreamParser parser;
+    bool reading = true;  // the section's file is open
+    std::vector<ContentNode> content;
+    size_t measured = 0;  // pictures up to this node have their size
+};
+
 EpubLoader::EpubLoader() {
     reserveSdBounce();
     void* storage = ps_malloc(sizeof(UNZIP));
@@ -825,7 +834,7 @@ EpubLoader::EpubLoader() {
     zip = storage ? new (storage) UNZIP() : nullptr;
 }
 
-EpubLoader::~EpubLoader() { if (zip) { zip->~UNZIP(); free(zip); zip = nullptr; } }
+EpubLoader::~EpubLoader() { cancelSectionScan(); if (zip) { zip->~UNZIP(); free(zip); zip = nullptr; } }
 
 bool EpubLoader::open(const char* path, bool buildReadingIndex) {
     if (!zip || !path) return false;
@@ -856,6 +865,7 @@ bool EpubLoader::open(const char* path, bool buildReadingIndex) {
 }
 
 void EpubLoader::close() {
+    cancelSectionScan();
     if (zip) zip->closeZIP();
     if (zipFd >= 0) { ::close(zipFd); zipFd = -1; }
     spine.clear(); toc.clear(); manifest.clear(); fonts.clear(); hiddenCssClasses.clear(); italicCssClasses.clear(); coverHref = "";
@@ -1291,8 +1301,7 @@ void EpubLoader::mapTocToSpine() {
 
 uint8_t* EpubLoader::getFontData(String path, size_t* outSize) {
     if(path.length() == 0) return nullptr;
-    if (zip->locateFile(path.c_str()) != 0) return nullptr;
-    if (zip->openCurrentFile() != 0) return nullptr;
+    if (!openItem(path.c_str())) return nullptr;
     unz_file_info fileInfo;
     char szName[256];
     zip->getFileInfo(&fileInfo, szName, sizeof(szName), NULL, 0, NULL, 0);
@@ -1331,8 +1340,7 @@ String EpubLoader::extractMetadata(const String& xml, const String& tag) {
 }
 
 String EpubLoader::readFileFromZip(const char* path) {
-    if (zip->locateFile(path) != ZIP_SUCCESS) return "";
-    if (zip->openCurrentFile() != ZIP_SUCCESS) return "";
+    if (!openItem(path)) return "";
     unz_file_info fileInfo;
     char szName[256];
     zip->getFileInfo(&fileInfo, szName, sizeof(szName), NULL, 0, NULL, 0);
@@ -1381,8 +1389,7 @@ void EpubLoader::populateSpineSizes() {
 
 uint8_t* EpubLoader::readItemBytes(const String& path, size_t& size, size_t maximumBytes) {
     size = 0;
-    if (!zip || path.length() == 0 || zip->locateFile(path.c_str()) != ZIP_SUCCESS) return nullptr;
-    if (zip->openCurrentFile() != ZIP_SUCCESS) return nullptr;
+    if (path.length() == 0 || !openItem(path.c_str())) return nullptr;
 
     unz_file_info fileInfo = {};
     char fileName[256];
@@ -1425,8 +1432,7 @@ uint8_t* EpubLoader::readItemBytes(const String& path, size_t& size, size_t maxi
 
 uint8_t* EpubLoader::readItemPrefix(const String& path, size_t& size, size_t maximumBytes) {
     size = 0;
-    if (!zip || path.length() == 0 || zip->locateFile(path.c_str()) != ZIP_SUCCESS) return nullptr;
-    if (zip->openCurrentFile() != ZIP_SUCCESS) return nullptr;
+    if (path.length() == 0 || !openItem(path.c_str())) return nullptr;
 
     unz_file_info fileInfo = {};
     char fileName[256];
@@ -1485,8 +1491,7 @@ bool EpubLoader::decodeImage(const String& href, int maxWidth, int maxHeight, Ep
 }
 
 std::vector<ContentNode> EpubLoader::readRichContentFromZip(const char* path) {
-    if (zip->locateFile(path) != ZIP_SUCCESS) return {};
-    if (zip->openCurrentFile() != ZIP_SUCCESS) return {};
+    if (!openItem(path)) return {};
 
     RichHtmlStreamParser parser(path, hiddenCssClasses, italicCssClasses);
     uint8_t buffer[1024];
@@ -1499,17 +1504,76 @@ std::vector<ContentNode> EpubLoader::readRichContentFromZip(const char* path) {
     zip->closeCurrentFile();
     std::vector<ContentNode> content = parser.finish();
     _lastAnchors = parser.takeAnchors();
-    for (ContentNode& node : content) {
-        if (node.type != CONTENT_IMAGE) continue;
-        EpubImageInfo info;
-        if (getImageDimensions(node.imageNode.href, info)) {
-            node.imageNode.sourceWidth = info.width;
-            node.imageNode.sourceHeight = info.height;
-        }
-        if (node.imageNode.sourceWidth <= 0) node.imageNode.sourceWidth = 320;
-        if (node.imageNode.sourceHeight <= 0) node.imageNode.sourceHeight = 240;
-    }
+    for (ContentNode& node : content) measureImage(node);
     return content;
+}
+
+void EpubLoader::measureImage(ContentNode& node) {
+    if (node.type != CONTENT_IMAGE) return;
+    EpubImageInfo info;
+    if (getImageDimensions(node.imageNode.href, info)) {
+        node.imageNode.sourceWidth = info.width;
+        node.imageNode.sourceHeight = info.height;
+    }
+    if (node.imageNode.sourceWidth <= 0) node.imageNode.sourceWidth = 320;
+    if (node.imageNode.sourceHeight <= 0) node.imageNode.sourceHeight = 240;
+}
+
+bool EpubLoader::openItem(const char* path) {
+    if (!zip) return false;
+    if (_scan && _scan->reading) cancelSectionScan();
+    return zip->locateFile(path) == ZIP_SUCCESS && zip->openCurrentFile() == ZIP_SUCCESS;
+}
+
+String EpubLoader::sectionPath(int index) const {
+    const String path = rootDir + spine[index].href;
+    return path.startsWith("./") ? path.substring(2) : path;
+}
+
+bool EpubLoader::beginSectionScan(int index) {
+    cancelSectionScan();
+    if (index < 0 || index >= static_cast<int>(spine.size())) return false;
+    const String path = sectionPath(index);
+    if (!openItem(path.c_str())) return false;
+    _scan = new (std::nothrow) SectionScan(path, hiddenCssClasses, italicCssClasses);
+    if (!_scan) zip->closeCurrentFile();
+    return _scan != nullptr;
+}
+
+bool EpubLoader::scanSection(uint32_t milliseconds) {
+    if (!_scan) return false;
+    const uint32_t started = millis();
+    uint8_t buffer[1024];
+    while (_scan->reading) {
+        const int count = zip->readCurrentFile(buffer, sizeof(buffer));
+        if (count > 0) {
+            _scan->parser.feed(buffer, static_cast<size_t>(count));
+        } else {
+            zip->closeCurrentFile();
+            _scan->reading = false;
+            _scan->content = _scan->parser.finish();
+        }
+        if (millis() - started >= milliseconds) return false;
+    }
+    while (_scan->measured < _scan->content.size()) {
+        measureImage(_scan->content[_scan->measured++]);
+        if (millis() - started >= milliseconds) return false;
+    }
+    return true;
+}
+
+std::vector<ContentNode> EpubLoader::takeSectionScan() {
+    std::vector<ContentNode> content;
+    if (_scan) content = std::move(_scan->content);
+    cancelSectionScan();
+    return content;
+}
+
+void EpubLoader::cancelSectionScan() {
+    if (!_scan) return;
+    if (_scan->reading) zip->closeCurrentFile();
+    delete _scan;
+    _scan = nullptr;
 }
 
 String EpubLoader::getAuthor() { return bookAuthor; }
@@ -1816,10 +1880,7 @@ std::vector<ContentNode> EpubLoader::getChapterContentRich(int index) {
         _lastAnchorsSection = index;
         return std::move(_aheadContent);
     }
-    String href = spine[index].href;
-    String fullPath = rootDir + href;
-    if(fullPath.startsWith("./")) fullPath = fullPath.substring(2);
-    std::vector<ContentNode> content = readRichContentFromZip(fullPath.c_str());
+    std::vector<ContentNode> content = readRichContentFromZip(sectionPath(index).c_str());
     _lastAnchorsSection = index;
     return content;
 }

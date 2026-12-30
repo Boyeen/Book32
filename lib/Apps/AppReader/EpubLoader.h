@@ -135,6 +135,14 @@ public:
     // Reads a section ahead of time: the next getChapterContentRich(index)
     // returns it at once. The section being read stays the current one.
     const std::vector<ContentNode>& peekChapterContent(int index);
+    // Reads a section a few milliseconds at a time, for counting pages while a
+    // page is read. Any other reading from the book drops it (scanning() is
+    // then false before scanSection() returned true): start again.
+    bool beginSectionScan(int index);
+    bool scanSection(uint32_t milliseconds);  // true: read; take it
+    bool scanning() const { return _scan != nullptr; }
+    std::vector<ContentNode> takeSectionScan();
+    void cancelSectionScan();
     String getCoverHref() const { return coverHref; }
     bool getImageDimensions(const String& href, EpubImageInfo& info);
     bool decodeImage(const String& href, int maxWidth, int maxHeight, EpubBitmap& bitmap,
@@ -200,6 +208,12 @@ private:
     String readFileFromZip(const char* path);
     void populateSpineSizes();
     std::vector<ContentNode> readRichContentFromZip(const char* path);
+    String sectionPath(int index) const;
+    void measureImage(ContentNode& node);
+    // Opens a file in the book; one at a time, so a scan's is dropped.
+    bool openItem(const char* path);
+    struct SectionScan;
+    SectionScan* _scan = nullptr;
     std::vector<std::pair<String, int>> _lastAnchors;  // id -> node, section read last
     int _lastAnchorsSection = -1;
     // A section read ahead (peekChapterContent), until it is asked for.

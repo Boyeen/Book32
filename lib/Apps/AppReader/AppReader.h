@@ -5,6 +5,7 @@
 #include "EpubLoader.h"
 #include "TextRenderer.h"
 #include "ReaderPageCache.h"
+#include "ReaderPageCount.h"
 #include "PageBook.h"
 #include "PageView.h"
 #include "../../Book32_Core/InputMgr.h"
@@ -184,9 +185,6 @@ private:
     void drawChapters();
     int currentTocPoint(const std::vector<EpubLoader::TocPoint>& points) const;
     void jumpToTocPoint(const EpubLoader::TocPoint& point);
-    float sectionShare(int section) const;
-    float pagesPerBook() const;
-    void setPageNumberAfterJump(float fallbackPagesPerBook);
     // Where the reader was before the first chapter jump, to go back to
     // (saved with the book's position). -1: none.
     int _returnChapter = -1;
@@ -207,7 +205,24 @@ private:
     uint32_t _currentBookFingerprint;
     int _currentChapter;
     int _currentPage; // Current page number within the whole book
-    int _globalPageNumber; // Runtime tracking of global page (1-indexed)
+    int _globalPageNumber; // The page's number in the book (1-indexed)
+    bool _pageNumberKnown = false;  // else none is shown
+    void updatePageNumber();
+    // The book's pages are counted a few milliseconds at a time while a page
+    // is read (update()), with a renderer of its own.
+    ReaderPageCount _pageCount;
+    void beginPageCount();
+    void endPageCount();
+    void dropCountedSection();
+    void countPages();
+    std::unique_ptr<TextRenderer> _countRenderer;
+    int _countSection = -1;             // being counted; -1: none
+    bool _countingCurrent = false;      // its text is the page's own
+    bool _countLoaded = false;
+    std::vector<ContentNode> _countContent;
+    std::vector<uint32_t> _countStarts;
+    PagePointer _countFrom = {0, 0};
+    unsigned long _countStartedAt = 0;
     bool _needsRedraw;
     
     // Dynamic Pagination
