@@ -16,6 +16,7 @@
 #include "AppSelection.h"
 #include "GitHubMgr.h"
 #include "HomeServices.h"
+#include "PlainText.h"
 #include "ShelfName.h"
 #include "HomeFooter.h"
 #include "ReaderFonts.h"
@@ -180,6 +181,7 @@ static std::vector<String> wrapLibraryTitle(Book32Display& display, String title
                                             int maxWidth, int maxLines) {
     std::vector<String> lines;
     lines.reserve(maxLines);
+    title = plainText(title);
     title.trim();
     String line;
     int position = 0;
@@ -2034,6 +2036,7 @@ void AppReader::drawReading() {
             display.print(pageLabel);
         }
         if (_showReadingPercentage) {
+            chapterTitle = plainText(chapterTitle);
             PagePointer pageEnd = {_currentPageRender.nextNodeIndex, _currentPageRender.nextCharOffset};
             uint32_t chapterRead = _currentPageRender.pageFull
                                        ? ReaderPosition::toVisibleOffset(_currentRichContent, pageEnd)
@@ -3156,7 +3159,7 @@ void AppReader::drawChapters() {
         if (canReturn) {
             // Back to the place being read before the first jump.
             const MenuRect r(layout.margin, layout.top, w - layout.margin * 2, layout.rowH - 6);
-            String label = "Back to your place: " + _returnTitle;
+            String label = "Back to your place: " + plainText(_returnTitle);
             int page = _returnGlobalPage;
             _pageCount.pageAt(_returnChapter, _returnOffset, page);
             if (page > 0) label += ", page " + String(page);
@@ -3179,7 +3182,7 @@ void AppReader::drawChapters() {
             if (here) display.fillRect(r.x, r.y, r.w, r.h, GxEPD_BLACK);
 #endif
             if (!here) display.drawFastHLine(r.x, r.y + r.h + 2, r.w, GxEPD_BLACK);
-            String title = points[i].title;
+            String title = plainText(points[i].title);
             const int maxW = r.w - 24;
             if (fonts.getTextWidth(title.c_str(), FONT_SIZE_BODY) > maxW) {
                 while (title.length() > 1 && fonts.getTextWidth((title + "...").c_str(), FONT_SIZE_BODY) > maxW)
