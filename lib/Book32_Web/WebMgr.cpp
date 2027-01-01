@@ -1044,6 +1044,7 @@ void WebMgr::setupEndpoints() {
                         doc["mangaRightToLeft"] = savedDoc["mangaRightToLeft"] | false;
                         doc["grayPages"] = savedDoc["grayPages"] | true;
                         doc["grayZoom"] = savedDoc["grayZoom"] | false;
+                        doc["readerHintSeen"] = savedDoc["readerHintSeen"] | false;
                     }
                     existing.close();
                 }

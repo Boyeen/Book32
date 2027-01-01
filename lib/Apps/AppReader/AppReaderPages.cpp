@@ -195,6 +195,10 @@ void AppReader::pageBookTouch(uint16_t x, uint16_t y) {
     // InputMgr reports a tap when the first finger barely moved, which is
     // also how a pinch around a still finger ends.
     if (_gestureConsumed && (_gestureActive || millis() - _gestureEndedAt < TAP_AFTER_GESTURE_MS)) return;
+    if (_pictureOpen) {
+        closePicture();
+        return;
+    }
     const int width = DisplayMgr::getInstance().getDisplay().width();
     const bool left = x < width / 3, right = x >= (width * 2) / 3;
     if (!left && !right) {
@@ -204,6 +208,95 @@ void AppReader::pageBookTouch(uint16_t x, uint16_t y) {
         return;
     }
     stepPageBook(right != _rightToLeft);
+}
+
+bool AppReader::openPicture(const RenderedImage& image) {
+    const unsigned long startedAt = millis();
+    BatteryMgr::getInstance().resetIdleTimer();
+    Book32Display& display = DisplayMgr::getInstance().getDisplay();
+    const int screenW = display.width(), screenH = display.height();
+    if (image.sourcePixels >= 300000) drawPictureBanner(display);
+    size_t size = 0;
+    uint8_t* data = _epubLoader->readPicture(image.href, size);
+    if (!data) { _needsRedraw = true; return false; }
+    const unsigned long readAt = millis();
+    freePage();
+    // Sideways when that shows it clearly larger.
+    const float w = max(1, image.width), h = max(1, image.height);
+    const bool sideways = fminf(screenH / w, screenW / h) > 1.15f * fminf(screenW / w, screenH / h);
+    const int maxW = PAGE_SCALE * (sideways ? screenH : screenW), maxH = PAGE_SCALE * (sideways ? screenW : screenH);
+    int width = 0, height = 0;
+    uint8_t* gray = EpubImageDecoder::decodeGray(data, size, maxW, maxH, width, height);
+    if (!gray) {
+        // A progressive JPEG: as on the page, which is less sharp.
+        EpubBitmap bitmap;
+        if (EpubImageDecoder::decode(data, size, screenW, screenH, bitmap, EpubImageQuality::Shelf) && bitmap.gray()) {
+            const size_t bytes = static_cast<size_t>(bitmap.width) * bitmap.height;
+            gray = static_cast<uint8_t*>(ps_malloc(bytes));
+            if (gray) memcpy(gray, bitmap.gray(), bytes);
+            width = bitmap.width;
+            height = bitmap.height;
+        }
+    }
+    free(data);
+    const unsigned long decodedAt = millis();
+    if (gray && sideways) {
+        // A quarter turn clockwise, in tiles for the cache.
+        uint8_t* turned = static_cast<uint8_t*>(ps_malloc(static_cast<size_t>(width) * height));
+        if (turned) {
+            for (int y0 = 0; y0 < height; y0 += 32)
+                for (int x0 = 0; x0 < width; x0 += 32)
+                    for (int y = y0; y < min(y0 + 32, height); y++)
+                        for (int x = x0; x < min(x0 + 32, width); x++)
+                            turned[static_cast<size_t>(x) * height + (height - 1 - y)] =
+                                gray[static_cast<size_t>(y) * width + x];
+        }
+        free(gray);
+        gray = turned;
+        std::swap(width, height);
+    }
+    if (gray) {
+        _pageView.setPage(width, height, screenW, screenH);
+        const float scale = _pageView.fitScale();
+        _pageFitW = constrain(static_cast<int>(lroundf(width * scale)), 1, screenW);
+        _pageFitH = constrain(static_cast<int>(lroundf(height * scale)), 1, screenH);
+        _pageFit = static_cast<uint8_t*>(ps_malloc(static_cast<size_t>(_pageFitW) * _pageFitH));
+        if (_pageFit && !EpubImageDecoder::resampleRegion(gray, width, 0, 0, width, height, _pageFit, _pageFitW, _pageFitH)) {
+            free(_pageFit);
+            _pageFit = nullptr;
+        }
+    }
+    _needsRedraw = true;
+    if (!_pageFit) {
+        free(gray);
+        freePage();
+        Serial.printf("Reader: picture %s can't be shown\n", image.href.c_str());
+        return false;
+    }
+    _pageGray = gray;
+    _pageGrayW = width;
+    _pageGrayH = height;
+    _pictureOpen = true;
+    _gestureActive = _gestureConsumed = false;
+    _readingFirstDraw = true;
+    _pageTurnStartedAt = 0;
+    Serial.printf("Reader: picture %s, %dx%d%s, opened in %lu ms (read %lu, decoded %lu; %u KB PSRAM free)\n", image.href.c_str(), width,
+                  height, sideways ? " sideways" : "", millis() - startedAt, readAt - startedAt, decodedAt - readAt,
+                  static_cast<unsigned>(ESP.getFreePsram() / 1024));
+    return true;
+}
+
+void AppReader::closePicture() {
+    if (!_pictureOpen) return;
+#if BOOK32_HAS_LIVE_VIEW
+    if (DisplayMgr::getInstance().getDisplay().liveActive()) finishLiveView();
+#endif
+    _pictureOpen = false;
+    _gestureActive = false;
+    freePage();
+    _pageTurnStartedAt = 0;
+    _readingFirstDraw = true;  // the grays go with a full refresh
+    _needsRedraw = true;
 }
 
 void AppReader::pollPageGestures() {
@@ -228,7 +321,7 @@ void AppReader::pollPageGestures() {
         }
 #endif
         const int dx = _dragLastX - _dragStartX, dy = _dragLastY - _dragStartY;
-        if (_gestureFingers == 1 && _gestureMoved && !_pageView.zoomed() &&
+        if (_pageBook && _gestureFingers == 1 && _gestureMoved && !_pageView.zoomed() &&
             abs(dx) >= SWIPE_MIN && abs(dx) * 2 > abs(dy) * 3) {
             turnPageBook((dx < 0) != _rightToLeft, false);
             return;
@@ -261,17 +354,22 @@ void AppReader::pollPageGestures() {
             _gestureConsumed = true;
             _pinchStartDistance = max(distance, 20.0f);
             _pinchStartZoom = _pageView.zoom;
+            _pinchDrawn = _pageView;
             _pageView.toPage(mx, my, _pinchPageX, _pinchPageY);
             ensureFullPage();  // Zooming in shows the full-size picture
         } else {
-            const float oldZoom = _pageView.zoom, oldX = _pageView.cx, oldY = _pageView.cy;
             // The page point first between the fingers stays between them.
             _pageView.zoom = fminf(fmaxf(_pinchStartZoom * distance / _pinchStartDistance, 1.0f), PageView::MAX_ZOOM);
             _pageView.cx = _pinchPageX - (mx - width / 2.0f) / _pageView.scale();
             _pageView.cy = _pinchPageY - (my - height / 2.0f) / _pageView.scale();
             _pageView.clamp();
-            if (fabsf(_pageView.zoom - oldZoom) > 0.02f || fabsf(_pageView.cx - oldX) > 1 || fabsf(_pageView.cy - oldY) > 1)
+            // Against the last frame, not the last look at the fingers: a slow
+            // pinch moves too little between two looks.
+            if (fabsf(_pageView.zoom - _pinchDrawn.zoom) > 0.02f || fabsf(_pageView.cx - _pinchDrawn.cx) > 1 ||
+                fabsf(_pageView.cy - _pinchDrawn.cy) > 1) {
+                _pinchDrawn = _pageView;
                 _gestureViewChanged = _viewChangedSincePreview = true;
+            }
         }
     } else {
         const int x = points[0].x, y = points[0].y;
@@ -567,7 +665,7 @@ void AppReader::drawPageBook(bool preview) {
                 free(screen);
                 _pageTurnsSinceRefresh = 0;  // Every gray view is a full refresh
                 _pageDrawnAt = millis();
-                Serial.printf("AppReader: page view (gray) in %lums\n", millis() - startedAt);
+                Serial.printf("AppReader: page view (gray, zoom %.2f) in %lums\n", _pageView.zoom, millis() - startedAt);
                 return;
             }
         }

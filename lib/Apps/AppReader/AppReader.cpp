@@ -452,6 +452,7 @@ void AppReader::loadSettings() {
             _rightToLeft = doc["mangaRightToLeft"] | false;
             _grayPages = doc["grayPages"] | true;
             _grayZoom = doc["grayZoom"] | false;
+            _swipeHintSeen = doc["readerHintSeen"] | false;
         }
         file.close();
     }
@@ -479,6 +480,7 @@ void AppReader::saveSettings() {
     doc["textWeight"] = _textWeight;
     doc["refreshFrequency"] = _refreshEveryNPages;
     doc["pageTurn"] = ReaderFontSize::pageTurnKey(_pageTurnStyle);
+    doc["readerHintSeen"] = _swipeHintSeen;
     File file = EbookFS.open("/reader_config.json", FILE_WRITE);
     if (!file) {
         Serial.println("AppReader: could not save reader settings");
@@ -977,6 +979,12 @@ void AppReader::handleInput(InputAction action) {
             return;
         }
 #endif
+#if BOOK32_HAS_PAGE_BOOKS
+        if (_pictureOpen) {
+            closePicture();
+            return;
+        }
+#endif
         if (action == INPUT_NEXT) nextPage();
         else if (action == INPUT_PREV) prevPage();
         else if (action == INPUT_SELECT) backToLibrary();
@@ -1029,7 +1037,7 @@ void AppReader::handleTouch(uint16_t x, uint16_t y) {
     if (_state == VIEW_READING) {
         _pageTurnStartedAt = millis();
 #if BOOK32_HAS_PAGE_BOOKS
-        if (_pageBook) {
+        if (_pageBook || _pictureOpen) {
             pageBookTouch(x, y);
             return;
         }
@@ -1040,13 +1048,24 @@ void AppReader::handleTouch(uint16_t x, uint16_t y) {
             return;
         }
 #endif
-        // Invisible page-turn zones cover the outer thirds of the page; the
-        // middle opens the menu.
+#if BOOK32_HAS_PAGE_BOOKS
+        // A picture opens on the whole screen.
+        if (_epubLoader && _textRenderer && _currentPageRenderValid) {
+            if (const RenderedImage* picture = _textRenderer->pictureAt(x, y)) {
+                const RenderedImage image = *picture;
+                openPicture(image);
+                return;
+            }
+        }
+#endif
+        // Invisible page-turn zones cover the outer thirds of the page. The
+        // middle does nothing: a swipe up or down opens the menu.
         if (x < SCREEN_WIDTH / 3) prevPage();
         else if (x >= (SCREEN_WIDTH * 2) / 3) nextPage();
-#if BOOK32_HAS_TOUCH
-        else openMenu();
-#endif
+        else {
+            _pageTurnStartedAt = 0;
+            if (_swipeHintUp) _needsRedraw = true;  // the page without the hint
+        }
         return;
     }
 
@@ -1073,7 +1092,8 @@ void AppReader::handleTouch(uint16_t x, uint16_t y) {
 
 #if BOOK32_HAS_TOUCH
 // In a book: a swipe left is the next page, right the previous one, started
-// anywhere on the page. The Chapters list runs down the screen: up shows more
+// anywhere on the page; up or down opens the reading settings, and closes them
+// again. The Chapters list runs down the screen: up shows more
 // of it, down goes back. In the reading settings a sideways swipe moves the
 // sliders. (Picture books follow the fingers
 // themselves: pollPageGestures.) On the bookshelf: left for the next shelves,
@@ -1086,13 +1106,16 @@ void AppReader::handleSwipe(uint16_t x, uint16_t y, int dx, int dy) {
     }
     if (_state != VIEW_READING) return;
 #if BOOK32_HAS_PAGE_BOOKS
-    if (_pageBook) return;
+    if (_pageBook || _pictureOpen) return;
 #endif
+    const bool upright = abs(dy) * 2 > abs(dx) * 3;  // clearly so
     if (_menuOpen) {
         if (_chaptersOpen) { if (!sideways) turnChaptersPage(dy < 0 ? 1 : -1); }
         else if (abs(dx) * 2 > abs(dy) * 3) menuSwipe(x, y, dx);  // sliders: clearly sideways only
+        else if (upright) closeMenu();
         return;
     }
+    if (upright) { openMenu(); return; }
     if (!sideways) return;
     _pageTurnStartedAt = millis();
     if (dx < 0) nextPage();
@@ -1426,6 +1449,7 @@ void AppReader::closeBook(bool markInactive) {
     if (_epubLoader) { _epubLoader->close(); delete _epubLoader; _epubLoader = nullptr; }
     if (_textRenderer) { delete _textRenderer; _textRenderer = nullptr; }
     _menuOpen = false;
+    _pictureOpen = false;  // closePageBook() frees it
     _turnDirection = 0;
     ReaderFonts::release();
 #if BOOK32_HAS_PAGE_BOOKS
@@ -1584,7 +1608,7 @@ void AppReader::draw() {
     _needsRedraw = false;
     if (_state == VIEW_LIBRARY) drawLibrary();
 #if BOOK32_HAS_PAGE_BOOKS
-    else if (_pageBook) drawPageBook(false);
+    else if (_pageBook || _pictureOpen) drawPageBook(false);
 #endif
 #if BOOK32_HAS_TOUCH
     else if (_menuOpen) drawMenu();
@@ -2012,6 +2036,7 @@ void AppReader::drawReading() {
                 const int here = currentTocPoint(points);
                 chapterTitle = here >= 0 ? points[here].title : _epubLoader->getChapterTitle(_currentChapter);
             }
+            chapterTitle = plainText(chapterTitle);
             if (chapterTitle.length() == 0) chapterTitle = "Chapter " + String(_currentChapter + 1);
             const int right = display.width() - EDGE - (_showReadingPercentage ? 4 * CHAR_W + EDGE : 0);
             const int titleW = chapterTitle.length() * CHAR_W;
@@ -2036,7 +2061,6 @@ void AppReader::drawReading() {
             display.print(pageLabel);
         }
         if (_showReadingPercentage) {
-            chapterTitle = plainText(chapterTitle);
             PagePointer pageEnd = {_currentPageRender.nextNodeIndex, _currentPageRender.nextCharOffset};
             uint32_t chapterRead = _currentPageRender.pageFull
                                        ? ReaderPosition::toVisibleOffset(_currentRichContent, pageEnd)
@@ -2057,7 +2081,17 @@ void AppReader::drawReading() {
             display.print(percentageText);
         }
         display.setTextSize(1);
+#if BOOK32_HAS_TOUCH
+        if (!_swipeHintSeen) drawSwipeHint(display);
+#endif
     } while (display.nextPage());
+#if BOOK32_HAS_TOUCH
+    _swipeHintUp = !_swipeHintSeen;
+    if (!_swipeHintSeen) {
+        _swipeHintSeen = true;
+        saveSettings();
+    }
+#endif
 #if BOOK32_HAS_PAGE_FLIP
     if (flipDirection) {
         display.holdRefresh(false);
@@ -2073,6 +2107,20 @@ void AppReader::drawReading() {
                       now - _pageTurnStartedAt, drawStartedAt - _pageTurnStartedAt, now - drawStartedAt);
         _pageTurnStartedAt = 0;
     }
+}
+
+void AppReader::drawSwipeHint(Book32Display& display) {
+    FontMgr& fonts = FontMgr::getInstance();
+    const char* const lines[] = {"Swipe up or down for settings.", "Tap a picture to enlarge it."};
+    int w = 0;
+    for (const char* line : lines) w = max(w, static_cast<int>(fonts.getTextWidth(line, FONT_SIZE_BODY)) + 56);
+    const int h = 116, x = (display.width() - w) / 2, y = display.height() - h - 60;
+    display.fillRect(x, y, w, h, GxEPD_WHITE);
+    display.drawRect(x, y, w, h, GxEPD_BLACK);
+    display.drawRect(x + 1, y + 1, w - 2, h - 2, GxEPD_BLACK);
+    display.setTextColor(GxEPD_BLACK);
+    fonts.drawTextCentered(display, lines[0], y + 48, FONT_SIZE_BODY);
+    fonts.drawTextCentered(display, lines[1], y + 88, FONT_SIZE_BODY);
 }
 
 void AppReader::drawPictureBanner(Book32Display& display) {
@@ -2144,6 +2192,13 @@ void AppReader::update() {
         }
     }
 #if BOOK32_HAS_PAGE_BOOKS
+    if (_state == VIEW_READING && _pictureOpen) {
+        pollPageGestures();
+#if BOOK32_HAS_LIVE_VIEW
+        // Ready for the first pinch.
+        if (!_needsRedraw && !_gestureActive && millis() - _pageDrawnAt > 150) prepareLiveSources();
+#endif
+    }
     if (_state == VIEW_READING && _pageBook) {
         pollPageGestures();
         // Once the page is up and nothing is happening, prepare the next one,
@@ -2159,7 +2214,7 @@ void AppReader::update() {
 #endif
     if (_state == VIEW_READING && _epubLoader
 #if BOOK32_HAS_PAGE_BOOKS
-        && !_pageBook
+        && !_pageBook && !_pictureOpen
 #endif
 #if BOOK32_HAS_TOUCH
         && !_menuOpen

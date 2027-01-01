@@ -70,6 +70,9 @@ public:
     // Pictures, after renderRichPageDynamic laid the page out (draw or not).
     // The part of the page (0-1) they cover.
     float pictureShare() const;
+    // The one at a point of the page, or null. Chapter ornaments and other
+    // tiny ones don't count.
+    const RenderedImage* pictureAt(int x, int y) const;
     // Whether drawing the page must first decode one that takes a while.
     bool slowPicturesPending() const;
     // Decodes one not yet decoded picture of the page starting there, without

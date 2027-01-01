@@ -258,6 +258,10 @@ private:
     void prepareNextPictures();
     void drawPictureBanner(Book32Display& display);
     bool _nextPicturesReady = false;
+    // The first page shown says how to reach the settings, once.
+    void drawSwipeHint(Book32Display& display);
+    bool _swipeHintSeen = false;
+    bool _swipeHintUp = false;  // on the page now: a tap in the middle clears it
     unsigned long _readingDrawnAt = 0;
     uint32_t currentVisibleOffset() const;
     uint32_t readerLayoutKey() const;
@@ -282,6 +286,7 @@ private:
     uint8_t* _pageGray = nullptr;
     int _pageGrayW = 0, _pageGrayH = 0;
     PageView _pageView;
+    bool _pictureOpen = false;
     bool _rightToLeft = false;     // Manga order: next is on the left
     bool _grayPages = true;        // LILYGO: whole pages in 16 grays
     bool _grayZoom = false;        // LILYGO: zoomed views in 16 grays too (full refresh each)
@@ -312,12 +317,17 @@ private:
     void pageBookTouch(uint16_t x, uint16_t y);
     void pollPageGestures();
     void drawPageBook(bool preview);
+    // A picture of the book on the whole screen, zoomed and moved like a
+    // page book's page; a wide one lies sideways. A tap closes it.
+    bool openPicture(const RenderedImage& image);
+    void closePicture();
     // Gesture state
     bool _gestureActive = false, _gestureMoved = false, _gestureConsumed = false;
     bool _gestureViewChanged = false, _viewChangedSincePreview = false, _gesturePreviewed = false;
     bool _pinchActive = false;
     uint8_t _gestureFingers = 0;
     int _dragStartX = 0, _dragStartY = 0, _dragLastX = 0, _dragLastY = 0;
+    PageView _pinchDrawn;  // the view the last frame of a pinch was asked for
     float _pinchStartDistance = 1, _pinchStartZoom = 1, _pinchPageX = 0, _pinchPageY = 0;
     unsigned long _gestureEndedAt = 0, _gestureZeroSince = 0, _lastPreviewAt = 0;
     bool _gesturePinched = false;  // After a pinch, the last finger up doesn't drag

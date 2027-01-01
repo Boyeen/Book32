@@ -24,7 +24,7 @@ with a few everyday apps, managed from a web page on your local network.
 - **Audiobooks** app with background playback, so you can listen while you
   read. Swipe up or down through the list; a long one gets a bar of letters to jump by
   title.
-- **Reading settings** (tap the middle of a page) with sliders for text size,
+- **Reading settings** (swipe up or down on a page) with sliders for text size,
   front light brightness and warmth, darker text options and full
   justification.
 - **Chapters list** to jump around the book, with **Back to your place** to
@@ -88,10 +88,13 @@ settings.
 ## Controls
 
 - Tap an icon or a book to open it. While reading, tap the left or right third
-  of the page to turn back or forward, and the middle for Reading settings
-  (text size, light, Chapters). Or swipe anywhere on the page: left for the
-  next page, right for the previous one. The same swipes move along the
+  of the page to turn back or forward. Or swipe anywhere on the page: left for
+  the next page, right for the previous one. The same swipes move along the
   bookshelf.
+- Swipe up or down on a page for Reading settings (text size, light,
+  Chapters), and again to close them.
+- Tap a picture in a book to see it on the whole screen; a wide one lies
+  sideways. Pinch to zoom, drag to move around, and tap to go back.
 - The round key, the two touch bars below the screen and the side buttons each
   do what you choose under **Settings > Buttons** (Home, Back, page turns,
   front light, volume and more). By default the volume buttons change the

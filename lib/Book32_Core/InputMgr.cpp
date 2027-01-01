@@ -162,6 +162,15 @@ void InputMgr::pollSerialCommands() {
                 Serial.printf("Serial: %s\n", line);
             }
         }
+        else if (!strncmp(line, "swipe ", 6)) {
+            // swipe X Y DX DY: a finished swipe, as the app gets it.
+            int dx = 0, dy = 0;
+            if (sscanf(line + 6, "%d %d %d %d", &x, &y, &dx, &dy) == 4) {
+                BatteryMgr::getInstance().resetIdleTimer();
+                enqueueSwipe(x, y, dx, dy);
+                Serial.printf("Serial: %s\n", line);
+            }
+        }
         else if (sscanf(line, "hold %d %d %d", &x, &y, &ms) == 3) {
             _injected = {uint16_t(x), uint16_t(y)};
             _injectedUntil = millis() + ms;

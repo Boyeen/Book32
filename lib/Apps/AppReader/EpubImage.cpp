@@ -269,6 +269,10 @@ private:
 // Lengths stay under 65536 (images over 8192 pixels wide are refused).
 void resampleLine(const uint8_t* source, int sourceLength, int sourceStep,
                   uint8_t* target, int targetLength, int targetStep) {
+    if (targetLength == sourceLength && sourceStep == 1 && targetStep == 1) {
+        memcpy(target, source, sourceLength);
+        return;
+    }
     if (targetLength >= sourceLength) {
         FractionSteps position(targetLength > 1 ? static_cast<uint32_t>(sourceLength - 1) << 16 : 0,
                                max(targetLength - 1, 1));
@@ -309,6 +313,24 @@ void resampleLine(const uint8_t* source, int sourceLength, int sourceStep,
 // another misses the PSRAM cache on nearly every pixel. Same result as
 // resampleLine on each column.
 void resampleColumns(const uint8_t* rows, int sourceHeight, int width, uint8_t* target, int targetHeight) {
+    if (targetHeight == sourceHeight) {
+        memcpy(target, rows, static_cast<size_t>(width) * sourceHeight);
+        return;
+    }
+    if (targetHeight > sourceHeight) {
+        FractionSteps position(static_cast<uint32_t>(sourceHeight - 1) << 16, max(targetHeight - 1, 1));
+        for (int i = 0; i < targetHeight; i++, position.step()) {
+            const int index = position.value >> 16;
+            const uint8_t* row0 = rows + static_cast<size_t>(index) * width;
+            const uint8_t* row1 = rows + static_cast<size_t>(min(index + 1, sourceHeight - 1)) * width;
+            const uint32_t fraction = position.value & 0xFFFF;
+            uint8_t* output = target + static_cast<size_t>(i) * width;
+            for (int x = 0; x < width; x++)
+                output[x] = static_cast<uint8_t>((row0[x] * (65536U - fraction) + row1[x] * fraction) >> 16);
+            if ((i & 31) == 0) yield();
+        }
+        return;
+    }
     uint32_t* sums = nullptr;
     // 32-bit sums hold up to 256 source rows per target row.
     if (targetHeight < sourceHeight && sourceHeight / targetHeight < 200)

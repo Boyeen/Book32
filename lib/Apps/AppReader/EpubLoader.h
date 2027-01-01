@@ -144,6 +144,8 @@ public:
     std::vector<ContentNode> takeSectionScan();
     void cancelSectionScan();
     String getCoverHref() const { return coverHref; }
+    // A picture file as it is in the book; the caller frees it.
+    uint8_t* readPicture(const String& href, size_t& size) { return readItemBytes(href, size); }
     bool getImageDimensions(const String& href, EpubImageInfo& info);
     bool decodeImage(const String& href, int maxWidth, int maxHeight, EpubBitmap& bitmap,
                      EpubImageQuality quality = EpubImageQuality::Thumbnail);

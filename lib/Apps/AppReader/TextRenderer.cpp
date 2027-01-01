@@ -216,6 +216,15 @@ float TextRenderer::pictureShare() const {
     return static_cast<float>(area) / (static_cast<float>(_width) * _height);
 }
 
+const RenderedImage* TextRenderer::pictureAt(int x, int y) const {
+    constexpr int TINY = 100;
+    for (const auto& image : _renderedImages)
+        if (image.width >= TINY && image.height >= TINY && x >= image.x && x < image.x + image.width &&
+            y >= image.y && y < image.y + image.height)
+            return &image;
+    return nullptr;
+}
+
 bool TextRenderer::slowPicturesPending() const {
     int64_t pixels = 0;
     for (const auto& image : _renderedImages)
